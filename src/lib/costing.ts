@@ -6,6 +6,7 @@ import {
   UnidadMedida,
   Pedido,
   Venta,
+  CompraItem,
   EstadoSaludPrecio,
   DesgloseItemCosto,
 } from './types';
@@ -649,4 +650,55 @@ export function resumirVentas(ventas: Venta[]): ResumenVentasGrupo {
     tieneCostoIncompleto,
     productos,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Compras                                                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Suma (signo 1) o descuenta (signo -1) lo comprado en una línea de compra
+ * a lo que hay en casa de un insumo. Si `actualizarPrecio` es verdadero y se
+ * está sumando, el insumo pasa a tener el paquete y el precio de esta compra.
+ */
+export function aplicarCompraAInsumo(
+  insumo: Insumo,
+  item: CompraItem,
+  signo: 1 | -1,
+  actualizarPrecio: boolean
+): Insumo {
+  const comprado = convertirAUnidadBase(
+    (Number(item.paquetes) || 0) * (Number(item.cantidad_paquete) || 0),
+    item.unidad
+  );
+  const enCasa = convertirAUnidadBase(Number(insumo.stock_actual) || 0, insumo.unidad);
+
+  const cambiaPrecio = actualizarPrecio && signo === 1 && Number(item.paquetes) > 0;
+  const unidadFinal = cambiaPrecio ? item.unidad : insumo.unidad;
+  const factorFinal = convertirAUnidadBase(1, unidadFinal);
+
+  // Solo se mueve el stock si las unidades son de la misma familia (peso con peso, etc.)
+  let stockFinal = Number(insumo.stock_actual) || 0;
+  if (comprado.base === enCasa.base && factorFinal.base === enCasa.base) {
+    const totalBase = Math.max(0, enCasa.valor + signo * comprado.valor);
+    stockFinal = Math.round((totalBase / factorFinal.valor) * 1000) / 1000;
+  }
+
+  return {
+    ...insumo,
+    stock_actual: stockFinal,
+    ...(cambiaPrecio
+      ? {
+          unidad: item.unidad,
+          cantidad_paquete: Number(item.cantidad_paquete) || insumo.cantidad_paquete,
+          precio_compra: Math.round((Number(item.total) || 0) / Number(item.paquetes)),
+        }
+      : {}),
+  };
+}
+
+/** Cuántos paquetes hay que comprar para cubrir un faltante (en unidad base) */
+export function paquetesParaFaltante(insumo: Insumo, faltanteBase: number): number {
+  const paquete = convertirAUnidadBase(Number(insumo.cantidad_paquete) || 1, insumo.unidad).valor;
+  return Math.max(1, Math.ceil(faltanteBase / (paquete || 1)));
 }

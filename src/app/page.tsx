@@ -9,6 +9,8 @@ import {
   RecetaPaso,
   Pedido,
   Venta,
+  Compra,
+  CompraItem,
   ResumenCostosReceta,
   TipoInsumo,
 } from '@/lib/types';
@@ -26,8 +28,17 @@ import {
   guardarVentasLoteDB,
   guardarVentaDB,
   eliminarVentaDB,
+  guardarCompraDB,
+  eliminarCompraDB,
 } from '@/lib/supabase';
-import { calcularCostosReceta, formatearMoneda, hoyISO } from '@/lib/costing';
+import {
+  aplicarCompraAInsumo,
+  calcularCostosReceta,
+  formatearMoneda,
+  hoyISO,
+  paquetesParaFaltante,
+  ItemCompra,
+} from '@/lib/costing';
 import { Etiqueta, Sheet } from '@/components/ui';
 import InicioView from '@/components/InicioView';
 import VentasView, { RegistrarVentasSheet, EditarVentaSheet } from '@/components/VentasView';
@@ -36,6 +47,12 @@ import RecipeDetailView from '@/components/RecipeDetailView';
 import RecipeFormModal from '@/components/RecipeFormModal';
 import InsumosView, { InsumoFormSheet } from '@/components/InsumosView';
 import PedidosView, { PedidoFormSheet } from '@/components/PedidosView';
+import ComprasView, {
+  CompraFormSheet,
+  CompraParaGuardar,
+  LineaCompraDraft,
+  lineaDesdeInsumo,
+} from '@/components/ComprasView';
 import {
   House,
   Storefront,
@@ -46,9 +63,10 @@ import {
   Plus,
   DotsThree,
   CaretRight,
+  ShoppingCart,
 } from '@phosphor-icons/react';
 
-type Vista = 'inicio' | 'ventas' | 'pedidos' | 'productos' | 'ingredientes';
+type Vista = 'inicio' | 'ventas' | 'pedidos' | 'productos' | 'ingredientes' | 'compras';
 
 const NAVEGACION: Array<{
   id: Vista;
@@ -61,6 +79,7 @@ const NAVEGACION: Array<{
   { id: 'pedidos', etiqueta: 'Pedidos', icono: ClipboardText },
   { id: 'productos', etiqueta: 'Productos', icono: Cookie },
   { id: 'ingredientes', etiqueta: 'Ingredientes', etiquetaMovil: 'Insumos', icono: Basket },
+  { id: 'compras', etiqueta: 'Compras', icono: ShoppingCart },
 ];
 
 export default function ChefcitaApp() {
@@ -70,6 +89,7 @@ export default function ChefcitaApp() {
   const [recetas, setRecetas] = useState<Receta[]>([]);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [ventas, setVentas] = useState<Venta[]>([]);
+  const [compras, setCompras] = useState<Compra[]>([]);
 
   const [productoAbiertoId, setProductoAbiertoId] = useState<string | null>(null);
   const [pestanaPedidos, setPestanaPedidos] = useState<'pendientes' | 'compras' | 'entregados'>(
@@ -88,6 +108,10 @@ export default function ChefcitaApp() {
     recetaId?: string;
   } | null>(null);
   const [formVentaEditar, setFormVentaEditar] = useState<Venta | null>(null);
+  const [formCompra, setFormCompra] = useState<{
+    compra?: Compra;
+    lineas?: LineaCompraDraft[];
+  } | null>(null);
 
   const [aviso, setAviso] = useState<string | null>(null);
   const avisar = useCallback((texto: string) => {
@@ -101,6 +125,7 @@ export default function ChefcitaApp() {
     setRecetas(local.recetas);
     setPedidos(local.pedidos);
     setVentas(local.ventas);
+    setCompras(local.compras);
   }, []);
 
   useEffect(() => {
@@ -119,6 +144,7 @@ export default function ChefcitaApp() {
       setRecetas(data.recetas);
       setPedidos(data.pedidos);
       setVentas(data.ventas);
+      setCompras(data.compras);
     })();
     return () => {
       vigente = false;
@@ -153,10 +179,29 @@ export default function ChefcitaApp() {
         : 0,
     [ventas, hoy]
   );
+  const gastadoMes = useMemo(
+    () =>
+      hoy
+        ? compras.filter((c) => c.fecha.startsWith(hoy.slice(0, 7))).reduce((s, c) => s + c.total, 0)
+        : 0,
+    [compras, hoy]
+  );
   const insumosSinPrecio = useMemo(
     () => insumos.filter((i) => (Number(i.precio_compra) || 0) <= 0).length,
     [insumos]
   );
+  const lugaresConocidos = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [...compras.map((c) => c.lugar), ...insumos.map((i) => i.proveedor)]
+            .map((l) => (l || '').trim())
+            .filter(Boolean)
+        )
+      ).sort((a, b) => a.localeCompare(b)),
+    [compras, insumos]
+  );
+
   const etiquetaVistaActual =
     vista === 'productos' && productoAbierto
       ? productoAbierto.nombre
@@ -278,6 +323,101 @@ export default function ChefcitaApp() {
     avisar('Venta eliminada.');
   };
 
+  /* --------------------------------- Compras ------------------------------- */
+
+  const anotarCompraDesdeLista = (items: ItemCompra[]) => {
+    setFormCompra({
+      lineas: items.map((it) =>
+        lineaDesdeInsumo(it.insumo, paquetesParaFaltante(it.insumo, it.faltante))
+      ),
+    });
+  };
+
+  const guardarCompra = async (datos: CompraParaGuardar) => {
+    const estado = new Map<string, Insumo>(leerCacheLocal().insumos.map((i) => [i.id, i]));
+    const tocados = new Set<string>();
+
+    // 1. Si se está editando, deshacer lo que la versión anterior sumó en casa
+    const anterior = datos.id ? compras.find((c) => c.id === datos.id) : undefined;
+    for (const it of anterior?.items || []) {
+      const ins = estado.get(it.insumo_id);
+      if (!ins) continue;
+      estado.set(ins.id, aplicarCompraAInsumo(ins, it, -1, false));
+      tocados.add(ins.id);
+    }
+
+    // 2. Crear lo nuevo y sumar cada línea a lo que hay en casa
+    const items: CompraItem[] = [];
+    for (const linea of datos.lineas) {
+      let ins = linea.insumoId ? estado.get(linea.insumoId) : undefined;
+      const esNuevo = !ins && Boolean(linea.nuevo);
+      if (!ins && linea.nuevo) {
+        ins = await guardarInsumoDB({
+          nombre: linea.nuevo.nombre,
+          tipo: linea.nuevo.tipo,
+          categoria: linea.nuevo.tipo === 'empaque' ? 'Envases' : 'Ingredientes',
+          precio_compra: 0,
+          cantidad_paquete: linea.cantidadPaquete,
+          unidad: linea.unidad,
+          stock_actual: 0,
+          stock_minimo: 0,
+          proveedor: datos.lugar.trim(),
+          notas: '',
+        });
+      }
+      if (!ins) continue;
+      const item: CompraItem = {
+        insumo_id: ins.id,
+        nombre: ins.nombre,
+        paquetes: linea.paquetes,
+        cantidad_paquete: linea.cantidadPaquete,
+        unidad: linea.unidad,
+        total: linea.total,
+      };
+      // Un insumo recién creado siempre toma el precio de esta compra
+      estado.set(ins.id, aplicarCompraAInsumo(ins, item, 1, datos.actualizarPrecios || esNuevo));
+      tocados.add(ins.id);
+      items.push(item);
+    }
+
+    for (const id of tocados) {
+      const ins = estado.get(id);
+      if (ins) await guardarInsumoDB(ins);
+    }
+
+    await guardarCompraDB({
+      id: datos.id,
+      created_at: datos.created_at,
+      fecha: datos.fecha,
+      lugar: datos.lugar,
+      notas: datos.notas,
+      items,
+      actualizo_precios: datos.actualizarPrecios,
+    });
+    refrescarDesdeCache();
+    avisar(
+      datos.id
+        ? 'Compra actualizada.'
+        : datos.actualizarPrecios
+          ? 'Compra anotada. Tus precios y lo que tienes en casa se actualizaron.'
+          : 'Compra anotada. Se sumó a lo que tienes en casa.'
+    );
+  };
+
+  const eliminarCompra = async (compra: Compra) => {
+    const estado = new Map<string, Insumo>(leerCacheLocal().insumos.map((i) => [i.id, i]));
+    for (const it of compra.items) {
+      const ins = estado.get(it.insumo_id);
+      if (!ins) continue;
+      const actualizado = aplicarCompraAInsumo(ins, it, -1, false);
+      estado.set(ins.id, actualizado);
+      await guardarInsumoDB(actualizado);
+    }
+    await eliminarCompraDB(compra.id);
+    refrescarDesdeCache();
+    avisar('Compra eliminada.');
+  };
+
   return (
     <div className="min-h-[100dvh] pb-24 lg:pb-14">
       {/* Barra superior */}
@@ -319,7 +459,7 @@ export default function ChefcitaApp() {
                   type="button"
                   aria-current={activo ? 'page' : undefined}
                   onClick={() => irA(item.id)}
-                  className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-xl px-3.5 text-[0.9375rem] font-semibold transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97] ${
+                  className={`flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl px-2.5 text-[0.9375rem] xl:gap-2 xl:px-3.5 font-semibold transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.97] ${
                     activo
                       ? 'bg-surface text-berry-dark shadow-[0_1px_4px_rgba(54,32,41,0.1)]'
                       : 'text-ink-soft hover:bg-surface/55 hover:text-ink'
@@ -343,7 +483,8 @@ export default function ChefcitaApp() {
             className="btn btn-primary btn-sm hidden shrink-0 lg:inline-flex"
           >
             <Plus size={16} weight="bold" />
-            Anotar venta
+            <span className="xl:hidden">Venta</span>
+            <span className="hidden xl:inline">Anotar venta</span>
           </button>
         </div>
       </header>
@@ -416,6 +557,7 @@ export default function ChefcitaApp() {
                 onEditar={(pedido) => setFormPedido({ pedido })}
                 onCambiarEstado={cambiarEstadoPedido}
                 onCrearProducto={() => setFormReceta({})}
+                onAnotarCompra={anotarCompraDesdeLista}
               />
             )}
 
@@ -450,6 +592,15 @@ export default function ChefcitaApp() {
                 recetas={recetas}
                 onNuevo={(tipo) => setFormInsumo({ tipo })}
                 onEditar={(insumo) => setFormInsumo({ insumo })}
+                onAnotarCompra={() => setFormCompra({})}
+              />
+            )}
+
+            {vista === 'compras' && (
+              <ComprasView
+                compras={compras}
+                onNueva={() => setFormCompra({})}
+                onEditar={(compra) => setFormCompra({ compra })}
               />
             )}
           </>
@@ -527,7 +678,7 @@ export default function ChefcitaApp() {
             aria-expanded={menuMas}
             onClick={() => setMenuMas((v) => !v)}
             className={`relative flex min-h-[52px] cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl px-1 text-[11px] font-semibold transition-[background-color,color,transform] duration-150 active:scale-95 ${
-              menuMas || vista === 'ventas' || vista === 'ingredientes'
+              menuMas || vista === 'ventas' || vista === 'ingredientes' || vista === 'compras'
                 ? 'bg-berry-soft/85 text-berry-dark'
                 : 'text-ink-soft'
             }`}
@@ -593,6 +744,27 @@ export default function ChefcitaApp() {
                 </div>
                 <CaretRight size={16} weight="bold" className="shrink-0 text-ink-soft" />
               </button>
+
+              <button
+                type="button"
+                onClick={() => irA('compras')}
+                className={`card card-interactive flex w-full cursor-pointer items-center gap-3.5 p-4 text-left ${
+                  vista === 'compras' ? 'border-berry bg-berry-soft/45' : ''
+                }`}
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-berry-soft text-berry">
+                  <ShoppingCart size={20} weight="duotone" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-ink">Compras</div>
+                  <div className="num text-sm text-ink-soft">
+                    {gastadoMes > 0
+                      ? `Este mes: ${formatearMoneda(gastadoMes)}`
+                      : 'Lo que compras para tus dulces'}
+                  </div>
+                </div>
+                <CaretRight size={16} weight="bold" className="shrink-0 text-ink-soft" />
+              </button>
             </div>
 
             <div className="border-t border-line pt-4">
@@ -600,6 +772,17 @@ export default function ChefcitaApp() {
                 Acciones rápidas
               </div>
               <div className="grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuMas(false);
+                    setFormCompra({});
+                  }}
+                  className="btn btn-secondary w-full justify-start"
+                >
+                  <Plus size={17} weight="bold" className="text-berry" />
+                  Anotar compra
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -697,6 +880,18 @@ export default function ChefcitaApp() {
           insumosMap={insumosMap}
           onClose={() => setFormVentasLote(null)}
           onGuardarLote={guardarVentasLote}
+        />
+      )}
+
+      {formCompra && (
+        <CompraFormSheet
+          compraInicial={formCompra.compra}
+          lineasIniciales={formCompra.lineas}
+          insumos={insumos}
+          lugaresConocidos={lugaresConocidos}
+          onClose={() => setFormCompra(null)}
+          onGuardar={guardarCompra}
+          onEliminar={eliminarCompra}
         />
       )}
 

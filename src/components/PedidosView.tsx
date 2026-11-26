@@ -522,7 +522,15 @@ export function PedidoFormSheet({
 /* Lista de compras                                                            */
 /* -------------------------------------------------------------------------- */
 
-function ListaCompras({ lista, pedidosPorPreparar }: { lista: ItemCompra[]; pedidosPorPreparar: number }) {
+function ListaCompras({
+  lista,
+  pedidosPorPreparar,
+  onAnotarCompra,
+}: {
+  lista: ItemCompra[];
+  pedidosPorPreparar: number;
+  onAnotarCompra?: (items: ItemCompra[]) => void;
+}) {
   const [copiada, setCopiada] = useState(false);
   const [enCarrito, setEnCarrito] = useState<Record<string, boolean>>({});
   const faltantes = lista.filter((i) => i.faltante > 0);
@@ -625,6 +633,25 @@ function ListaCompras({ lista, pedidosPorPreparar }: { lista: ItemCompra[]; pedi
           );
         })}
       </ul>
+      {onAnotarCompra && faltantes.length > 0 && (
+        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
+          <p className="text-sm text-ink-soft sm:mr-auto">
+            ¿Ya fuiste a comprar? Anótalo y se suma a lo que tienes en casa.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() =>
+              onAnotarCompra(
+                marcadosCount > 0 ? faltantes.filter((i) => enCarrito[i.insumo.id]) : faltantes
+              )
+            }
+          >
+            <Plus size={18} weight="bold" />
+            {marcadosCount > 0 ? `Anotar compra (${marcadosCount})` : 'Anotar lo que compré'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -642,6 +669,7 @@ export default function PedidosView({
   onEditar,
   onCambiarEstado,
   onCrearProducto,
+  onAnotarCompra,
 }: {
   pedidos: Pedido[];
   recetas: Receta[];
@@ -651,6 +679,7 @@ export default function PedidosView({
   onEditar: (pedido: Pedido) => void;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
   onCrearProducto: () => void;
+  onAnotarCompra?: (items: ItemCompra[]) => void;
 }) {
   const [pestana, setPestana] = useState(pestanaInicial);
   const [busqueda, setBusqueda] = useState('');
@@ -792,7 +821,13 @@ export default function PedidosView({
               </div>
             ))}
 
-          {pestana === 'compras' && <ListaCompras lista={lista} pedidosPorPreparar={porPreparar} />}
+          {pestana === 'compras' && (
+            <ListaCompras
+              lista={lista}
+              pedidosPorPreparar={porPreparar}
+              onAnotarCompra={onAnotarCompra}
+            />
+          )}
 
           {pestana === 'entregados' &&
             (entregados.length === 0 ? (

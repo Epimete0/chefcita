@@ -9,7 +9,7 @@ import {
   NOMBRE_UNIDAD,
 } from '@/lib/costing';
 import { Sheet, Campo, CampoDinero, Segmentos, Vacio, EncabezadoVista, Confirmar, Etiqueta } from './ui';
-import { Plus, MagnifyingGlass, CaretRight, Basket, Trash } from '@phosphor-icons/react';
+import { Plus, MagnifyingGlass, CaretRight, Basket, Trash, ShoppingCart } from '@phosphor-icons/react';
 
 const UNIDADES: UnidadMedida[] = ['g', 'kg', 'ml', 'l', 'u', 'cm'];
 
@@ -290,11 +290,13 @@ export default function InsumosView({
   recetas,
   onNuevo,
   onEditar,
+  onAnotarCompra,
 }: {
   insumos: Insumo[];
   recetas: Receta[];
   onNuevo: (tipo: TipoInsumo) => void;
   onEditar: (insumo: Insumo) => void;
+  onAnotarCompra?: () => void;
 }) {
   const [filtro, setFiltro] = useState<'todos' | TipoInsumo | 'sin_precio'>('todos');
   const [busqueda, setBusqueda] = useState('');
@@ -327,7 +329,17 @@ export default function InsumosView({
     <div className="anim-rise space-y-6">
       <EncabezadoVista titulo="Ingredientes y envases">
         {insumos.length > 0 && (
-          <div className="flex w-full gap-2.5 sm:w-auto sm:gap-3">
+          <div className="flex w-full flex-wrap gap-2.5 sm:w-auto sm:flex-nowrap sm:gap-3">
+            {onAnotarCompra && (
+              <button
+                type="button"
+                className="btn btn-secondary w-full sm:w-auto"
+                onClick={onAnotarCompra}
+              >
+                <ShoppingCart size={18} weight="bold" />
+                Anotar compra
+              </button>
+            )}
             <button type="button" className="btn btn-secondary flex-1 sm:flex-initial" onClick={() => onNuevo('empaque')}>
               <Plus size={18} weight="bold" />
               Envase

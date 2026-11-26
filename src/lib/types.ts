@@ -111,7 +111,35 @@ export interface Venta {
   updated_at?: string;
 }
 
-export type EstadoSaludPrecio = 'perdida' | 'bajo' | 'correcto' | 'excelente';
+/** Una línea de una compra: un ingrediente o envase que se compró */
+export interface CompraItem {
+  insumo_id: string;
+  /** Nombre al momento de comprar, por si después se renombra o elimina el insumo */
+  nombre: string;
+  /** Cuántos paquetes se compraron */
+  paquetes: number;
+  /** Cuánto trae cada paquete, en `unidad` */
+  cantidad_paquete: number;
+  unidad: UnidadMedida;
+  /** Lo que se pagó por toda la línea */
+  total: number;
+}
+
+/** Una compra de insumos (una ida al supermercado, a la tienda, etc.) */
+export interface Compra {
+  id: string;
+  fecha: string;
+  lugar: string;
+  notas: string;
+  items: CompraItem[];
+  total: number;
+  /** Si al guardarla se actualizó el precio de cada insumo con lo pagado */
+  actualizo_precios: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type EstadoSaludPrecio ='perdida' | 'bajo' | 'correcto' | 'excelente';
 
 export interface DesgloseItemCosto {
   item: RecetaItem;

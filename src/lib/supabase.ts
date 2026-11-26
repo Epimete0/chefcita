@@ -8,7 +8,17 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { firestoreDb, initFirebaseAnalytics } from './firebase';
-import { Insumo, Receta, RecetaItem, RecetaPaso, Pedido, Venta } from './types';
+import {
+  Insumo,
+  Receta,
+  RecetaItem,
+  RecetaPaso,
+  Pedido,
+  Venta,
+  Compra,
+  CompraItem,
+  UnidadMedida,
+} from './types';
 import { hoyISO } from './costing';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -25,6 +35,8 @@ const LS_KEY_RECETAS = 'chefcita_real_recetas_v3';
 const LS_KEY_PEDIDOS = 'chefcita_real_pedidos_v3';
 const LS_KEY_VENTAS = 'chefcita_real_ventas_v3';
 const LS_KEY_VENTAS_PEND = 'chefcita_ventas_pend_v1';
+const LS_KEY_COMPRAS = 'chefcita_real_compras_v1';
+const LS_KEY_COMPRAS_PEND = 'chefcita_compras_pend_v1';
 
 // IDs de los datos de demostración antiguos para filtrarlos si quedaron en la nube
 const DEMO_IDS = new Set([
@@ -86,9 +98,10 @@ export function leerCacheLocal(): {
   recetas: Receta[];
   pedidos: Pedido[];
   ventas: Venta[];
+  compras: Compra[];
 } {
   if (typeof window === 'undefined') {
-    return { insumos: [], recetas: [], pedidos: [], ventas: [] };
+    return { insumos: [], recetas: [], pedidos: [], ventas: [], compras: [] };
   }
   try {
     // Limpiar cualquier cache viejo de datos de prueba (v1/v2)
@@ -100,6 +113,7 @@ export function leerCacheLocal(): {
     const rawRec = localStorage.getItem(LS_KEY_RECETAS);
     const rawPed = localStorage.getItem(LS_KEY_PEDIDOS);
     const rawVen = localStorage.getItem(LS_KEY_VENTAS);
+    const rawCom = localStorage.getItem(LS_KEY_COMPRAS);
 
     const insumos: Insumo[] = rawIns
       ? (JSON.parse(rawIns) as Insumo[]).filter((i) => !DEMO_IDS.has(i.id))
@@ -109,11 +123,12 @@ export function leerCacheLocal(): {
       : [];
     const pedidos: Pedido[] = rawPed
       ? (JSON.parse(rawPed) as Array<Pedido & { registro_tipo?: string }>)
-          .filter((p) => !DEMO_IDS.has(p.id) && p.registro_tipo !== 'venta')
+          .filter((p) => !DEMO_IDS.has(p.id) && esPedidoReal(p.registro_tipo))
       : [];
     const ventas: Venta[] = rawVen
       ? ordenarVentas((JSON.parse(rawVen) as Venta[]).filter((v) => !DEMO_IDS.has(v.id)))
       : [];
+    const compras: Compra[] = rawCom ? ordenarCompras(JSON.parse(rawCom) as Compra[]) : [];
 
     const insumosMap = new Map<string, Insumo>(insumos.map((i) => [i.id, i]));
     const recetas = recetasSinVincular.map((r) => ({
@@ -124,9 +139,9 @@ export function leerCacheLocal(): {
       })),
     }));
 
-    return { insumos, recetas, pedidos, ventas };
+    return { insumos, recetas, pedidos, ventas, compras };
   } catch {
-    return { insumos: [], recetas: [], pedidos: [], ventas: [] };
+    return { insumos: [], recetas: [], pedidos: [], ventas: [], compras: [] };
   }
 }
 
@@ -135,6 +150,7 @@ function guardarCacheLocal(data: {
   recetas?: Receta[];
   pedidos?: Pedido[];
   ventas?: Venta[];
+  compras?: Compra[];
 }) {
   if (typeof window === 'undefined') return;
   try {
@@ -142,6 +158,7 @@ function guardarCacheLocal(data: {
     if (data.recetas) localStorage.setItem(LS_KEY_RECETAS, JSON.stringify(data.recetas));
     if (data.pedidos) localStorage.setItem(LS_KEY_PEDIDOS, JSON.stringify(data.pedidos));
     if (data.ventas) localStorage.setItem(LS_KEY_VENTAS, JSON.stringify(data.ventas));
+    if (data.compras) localStorage.setItem(LS_KEY_COMPRAS, JSON.stringify(data.compras));
   } catch {
     // Ignorar errores de cuota
   }
@@ -260,6 +277,123 @@ function docAVenta(raw: Record<string, unknown>, id: string): Venta {
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Compras: se guardan en la colección "pedidos" marcadas como registro_tipo   */
+/* 'compra' (igual que las ventas), así funcionan con las reglas actuales.     */
+/* -------------------------------------------------------------------------- */
+
+/** Un documento de la colección "pedidos" es un pedido real si no es venta ni compra */
+function esPedidoReal(tipo: unknown): boolean {
+  return tipo !== 'venta' && tipo !== 'compra';
+}
+
+function ordenarCompras(lista: Compra[]): Compra[] {
+  return [...lista].sort(
+    (a, b) =>
+      b.fecha.localeCompare(a.fecha) || (b.created_at || '').localeCompare(a.created_at || '')
+  );
+}
+
+function leerPendientesCompras(): Record<string, 'upsert' | 'delete'> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LS_KEY_COMPRAS_PEND);
+    return raw ? (JSON.parse(raw) as Record<string, 'upsert' | 'delete'>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function guardarPendientesCompras(pend: Record<string, 'upsert' | 'delete'>) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Object.keys(pend).length === 0) localStorage.removeItem(LS_KEY_COMPRAS_PEND);
+    else localStorage.setItem(LS_KEY_COMPRAS_PEND, JSON.stringify(pend));
+  } catch {
+    // Ignorar
+  }
+}
+
+function quitarPendienteCompra(id: string) {
+  const actual = leerPendientesCompras();
+  delete actual[id];
+  guardarPendientesCompras(actual);
+}
+
+function compraADoc(compra: Compra) {
+  const ahora = new Date().toISOString();
+  return {
+    id: compra.id,
+    registro_tipo: 'compra' as const,
+    // La regla de Firestore exige cliente_nombre no vacío
+    cliente_nombre: compra.lugar.trim() || 'Compra',
+    fecha_entrega: compra.fecha,
+    estado: 'entregado' as const,
+    receta_id: null,
+    receta_nombre_snapshot: 'Compra de insumos',
+    cantidad_lotes: 1,
+    unidades_totales: compra.items.length,
+    costo_total_estimado: Number(compra.total) || 0,
+    precio_venta_total: 0,
+    ganancia_neta: 0,
+    seña_pagada: 0,
+    notas: compra.notas?.trim() || '',
+    compra_lugar: compra.lugar.trim(),
+    compra_items: compra.items,
+    compra_actualizo_precios: Boolean(compra.actualizo_precios),
+    created_at: compra.created_at || ahora,
+    updated_at: compra.updated_at || ahora,
+  };
+}
+
+function docACompra(raw: Record<string, unknown>, id: string): Compra {
+  const items = (Array.isArray(raw.compra_items) ? raw.compra_items : []) as Array<
+    Record<string, unknown>
+  >;
+  const lineas: CompraItem[] = items.map((it) => ({
+    insumo_id: String(it.insumo_id || ''),
+    nombre: String(it.nombre || 'Insumo'),
+    paquetes: Number(it.paquetes) || 1,
+    cantidad_paquete: Number(it.cantidad_paquete) || 1,
+    unidad: String(it.unidad || 'u') as UnidadMedida,
+    total: Number(it.total) || 0,
+  }));
+  return {
+    id,
+    fecha: String(raw.fecha_entrega || hoyISO()),
+    lugar: String(raw.compra_lugar ?? ''),
+    notas: String(raw.notas || ''),
+    items: lineas,
+    total: Number(raw.costo_total_estimado) || lineas.reduce((s, l) => s + l.total, 0),
+    actualizo_precios: Boolean(raw.compra_actualizo_precios),
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
+    updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
+  };
+}
+
+/** Mezcla las compras de la nube con los cambios locales que aún no se subieron */
+function reconciliarCompras(nube: Compra[], cache: Compra[]): Compra[] {
+  const pendientes = leerPendientesCompras();
+  const mapa = new Map<string, Compra>(nube.map((c) => [c.id, c]));
+  for (const [cid, op] of Object.entries(pendientes)) {
+    if (op === 'delete') {
+      mapa.delete(cid);
+      conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', cid)), 2800)
+        .then(() => quitarPendienteCompra(cid))
+        .catch(() => {});
+    } else {
+      const local = cache.find((c) => c.id === cid);
+      if (local) {
+        mapa.set(cid, local);
+        conTimeout(setDoc(doc(firestoreDb, 'pedidos', cid), compraADoc(local), { merge: true }), 2800)
+          .then(() => quitarPendienteCompra(cid))
+          .catch(() => {});
+      }
+    }
+  }
+  return ordenarCompras(Array.from(mapa.values()));
+}
+
 /**
  * Carga únicamente los datos creados por la usuaria (empieza 100% en blanco si aún no cargó nada).
  */
@@ -268,6 +402,7 @@ export async function cargarDatosChefcita(): Promise<{
   recetas: Receta[];
   pedidos: Pedido[];
   ventas: Venta[];
+  compras: Compra[];
   conectadoASupabase: boolean;
   motorActivo: 'Supabase' | 'Firebase' | 'Local';
 }> {
@@ -363,7 +498,7 @@ export async function cargarDatosChefcita(): Promise<{
 
         const filasPedidos = (pedidosRes.data || []).filter((row) => !DEMO_IDS.has(row.id));
         const pedidos: Pedido[] = filasPedidos
-          .filter((row) => row.registro_tipo !== 'venta')
+          .filter((row) => esPedidoReal(row.registro_tipo))
           .map((row) => ({
             ...row,
             cantidad_lotes: Number(row.cantidad_lotes),
@@ -379,13 +514,21 @@ export async function cargarDatosChefcita(): Promise<{
             .map((row) => docAVenta(row as Record<string, unknown>, String(row.id)))
         );
 
-        guardarCacheLocal({ insumos, recetas, pedidos, ventas });
+        const compras = reconciliarCompras(
+          filasPedidos
+            .filter((row) => row.registro_tipo === 'compra')
+            .map((row) => docACompra(row as Record<string, unknown>, String(row.id))),
+          leerCacheLocal().compras
+        );
+
+        guardarCacheLocal({ insumos, recetas, pedidos, ventas, compras });
 
         return {
           insumos,
           recetas,
           pedidos,
           ventas,
+          compras,
           conectadoASupabase: true,
           motorActivo: 'Supabase',
         };
@@ -452,7 +595,7 @@ export async function cargarDatosChefcita(): Promise<{
 
     const docsPedidos = pedSnap.docs.filter((d) => !DEMO_IDS.has(d.id));
     const pedidos: Pedido[] = docsPedidos
-      .filter((d) => d.data().registro_tipo !== 'venta')
+      .filter((d) => esPedidoReal(d.data().registro_tipo))
       .map((d) => ({
         ...(d.data() as Pedido),
         id: d.id,
@@ -494,12 +637,19 @@ export async function cargarDatosChefcita(): Promise<{
     const recetasFinal = recetas.length > 0 ? recetas : cache.recetas;
     const pedidosFinal = pedidos.length > 0 ? pedidos : cache.pedidos;
     const ventasFinal = ordenarVentas(Array.from(mapaVentas.values()));
+    const comprasFinal = reconciliarCompras(
+      docsPedidos
+        .filter((d) => d.data().registro_tipo === 'compra')
+        .map((d) => docACompra(d.data() as Record<string, unknown>, d.id)),
+      cache.compras
+    );
 
     guardarCacheLocal({
       insumos: insumosFinal,
       recetas: recetasFinal,
       pedidos: pedidosFinal,
       ventas: ventasFinal,
+      compras: comprasFinal,
     });
 
     return {
@@ -507,6 +657,7 @@ export async function cargarDatosChefcita(): Promise<{
       recetas: recetasFinal,
       pedidos: pedidosFinal,
       ventas: ventasFinal,
+      compras: comprasFinal,
       conectadoASupabase: true,
       motorActivo: 'Firebase',
     };
@@ -910,4 +1061,71 @@ export async function eliminarPedidoDB(id: string): Promise<void> {
   }
 
   conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', id)), 2000).catch(() => {});
+}
+
+// ============================================================================
+// COMPRAS DE INSUMOS
+// ============================================================================
+
+export async function guardarCompraDB(
+  compra: Omit<Compra, 'id' | 'total'> & { id?: string }
+): Promise<Compra> {
+  const ahora = new Date().toISOString();
+  const items: CompraItem[] = compra.items.map((it) => ({
+    insumo_id: it.insumo_id,
+    nombre: it.nombre.trim() || 'Insumo',
+    paquetes: Math.max(0.01, Number(it.paquetes) || 1),
+    cantidad_paquete: Math.max(0.01, Number(it.cantidad_paquete) || 1),
+    unidad: it.unidad,
+    total: Math.max(0, Math.round(Number(it.total) || 0)),
+  }));
+  const guardada: Compra = {
+    id: compra.id || crypto.randomUUID(),
+    fecha: compra.fecha || hoyISO(),
+    lugar: compra.lugar?.trim() || '',
+    notas: compra.notas?.trim() || '',
+    items,
+    total: items.reduce((s, it) => s + it.total, 0),
+    actualizo_precios: Boolean(compra.actualizo_precios),
+    created_at: compra.created_at || ahora,
+    updated_at: ahora,
+  };
+
+  const cache = leerCacheLocal();
+  const porId = new Map<string, Compra>(cache.compras.map((c) => [c.id, c]));
+  porId.set(guardada.id, guardada);
+  guardarCacheLocal({ compras: ordenarCompras(Array.from(porId.values())) });
+  const pend = leerPendientesCompras();
+  pend[guardada.id] = 'upsert';
+  guardarPendientesCompras(pend);
+
+  const docData = compraADoc(guardada);
+  if (supabase) {
+    Promise.resolve(supabase.from('pedidos').upsert(docData)).catch(() => {});
+  }
+  try {
+    await conTimeout(setDoc(doc(firestoreDb, 'pedidos', guardada.id), docData, { merge: true }), 2800);
+    quitarPendienteCompra(guardada.id);
+  } catch {
+    // Queda pendiente en este dispositivo y se reintenta al volver a abrir la app
+  }
+  return guardada;
+}
+
+export async function eliminarCompraDB(id: string): Promise<void> {
+  const cache = leerCacheLocal();
+  guardarCacheLocal({ compras: cache.compras.filter((c) => c.id !== id) });
+  const pend = leerPendientesCompras();
+  pend[id] = 'delete';
+  guardarPendientesCompras(pend);
+
+  if (supabase) {
+    Promise.resolve(supabase.from('pedidos').delete().eq('id', id)).catch(() => {});
+  }
+  try {
+    await conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', id)), 2800);
+    quitarPendienteCompra(id);
+  } catch {
+    // Queda pendiente de borrado para el próximo inicio
+  }
 }
