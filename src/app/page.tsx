@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { actualizarHistorialAbonos, sumarAbono } from '@/lib/uso-diario';
+import { actualizarHistorialAbonos, corregirAbono, sumarAbono } from '@/lib/uso-diario';
 import {
   EstadoPedido,
   Insumo,
@@ -24,6 +24,7 @@ import {
   guardarRecetaCompletaDB,
   eliminarRecetaDB,
   guardarPedidoDB,
+  registrarPreparacionDB,
   cambiarEstadoPedidoDB,
   eliminarPedidoDB,
   guardarVentasLoteDB,
@@ -39,12 +40,15 @@ import {
 import {
   aplicarCompraAInsumo,
   calcularCostosReceta,
+  calcularListaCompras,
+  convertirAUnidadBase,
   formatearMoneda,
   hoyISO,
   paquetesParaFaltante,
   ItemCompra,
 } from '@/lib/costing';
-import { Etiqueta, Sheet } from '@/components/ui';
+import { Campo, Etiqueta, Sheet } from '@/components/ui';
+import { normalizarDecimal } from '@/lib/decimal';
 import InicioView from '@/components/InicioView';
 import VentasView, { RegistrarVentasSheet, EditarVentaSheet } from '@/components/VentasView';
 import ProductosView from '@/components/ProductosView';
@@ -92,6 +96,14 @@ export default function ChefcitaApp() {
   const [vista, setVista] = useState<Vista>('inicio');
   const [cargado, setCargado] = useState(false);
   const [pendienteNube, setPendienteNube] = useState(false);
+  const [preparacion, setPreparacion] = useState<Pedido | null>(null);
+  const [cantidadesUsadas, setCantidadesUsadas] = useState<Record<string, string>>({});
+  const [errorPreparacion, setErrorPreparacion] = useState('');
+  const [guardandoPreparacion, setGuardandoPreparacion] = useState(false);
+  const [entrega, setEntrega] = useState<Pedido | null>(null);
+  const [fechaEntregaReal, setFechaEntregaReal] = useState('');
+  const [guardandoEntrega, setGuardandoEntrega] = useState(false);
+  const [errorEntrega, setErrorEntrega] = useState('');
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [recetas, setRecetas] = useState<Receta[]>([]);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
@@ -300,16 +312,66 @@ export default function ChefcitaApp() {
   };
 
   const cambiarEstadoPedido = async (pedido: Pedido, estado: EstadoPedido) => {
-    if (estado === 'entregado') {
-      await guardarPedidoDB({ ...pedido, estado });
-      avisar(`Entregado a ${pedido.cliente_nombre}.`);
-    } else {
-      await cambiarEstadoPedidoDB(pedido.id, estado);
+    if (estado === 'listo' && pedido.estado === 'en_preparacion' && !pedido.stock_descontado) {
+      const lineas = calcularListaCompras([{ ...pedido, stock_descontado: false }], recetas, new Map(insumos.map((i) => [i.id, i])));
+      setCantidadesUsadas(Object.fromEntries(lineas.map((linea) => [linea.insumo.id, String(linea.necesario)])));
+      setErrorPreparacion('');
+      setPreparacion(pedido);
+      return;
     }
+    if (estado === 'entregado') {
+      setFechaEntregaReal(hoyISO());
+      setErrorEntrega('');
+      setEntrega(pedido);
+      return;
+    }
+    if (pedido.estado === 'entregado') {
+      const { fecha_entrega_real: _fecha, ...sinEntrega } = pedido;
+      void _fecha;
+      await guardarPedidoDB({ ...sinEntrega, estado });
+    } else await cambiarEstadoPedidoDB(pedido.id, estado);
     refrescarDesdeCache();
   };
 
-  const marcarPedidoPagado = async (pedido: Pedido, monto: number, fecha: string) => {
+  const lineasPreparacion = preparacion
+    ? calcularListaCompras([{ ...preparacion, stock_descontado: false }], recetas, new Map(insumos.map((i) => [i.id, i])))
+    : [];
+
+  const confirmarPreparacion = async (descontar: boolean) => {
+    if (!preparacion || guardandoPreparacion) return;
+    const actual = leerCacheLocal().pedidos.find((p) => p.id === preparacion.id);
+    if (!actual || actual.stock_descontado || actual.estado !== 'en_preparacion') {
+      setErrorPreparacion('El pedido ya cambió. Cierra esta ventana y vuelve a revisarlo.');
+      return;
+    }
+    const ajustes = lineasPreparacion.map((linea) => {
+      const base = convertirAUnidadBase(1, linea.insumo.unidad);
+      const cantidad = Number(cantidadesUsadas[linea.insumo.id]);
+      return { linea, cantidad, base };
+    });
+    if (descontar && ajustes.some(({ linea, cantidad, base }) => !(cantidadesUsadas[linea.insumo.id] ?? '').trim() || !Number.isFinite(cantidad) || cantidad < 0 || cantidad > convertirAUnidadBase(Number(linea.insumo.stock_actual) || 0, linea.insumo.unidad).valor || base.base !== linea.unidadBase)) {
+      setErrorPreparacion('Revisa las cantidades: no pueden ser negativas ni superar lo que figura en casa. Puedes poner 0 o actualizar el ingrediente antes.');
+      return;
+    }
+    setGuardandoPreparacion(true);
+    try {
+      if (descontar) {
+        await registrarPreparacionDB(actual.id, ajustes.map(({ linea, cantidad }) => ({ id: linea.insumo.id, cantidadBase: cantidad, stockEsperado: linea.enCasa, unidadBase: linea.unidadBase })));
+      } else await guardarPedidoDB({ ...actual, estado: 'listo' });
+      refrescarDesdeCache();
+      setPreparacion(null);
+      avisar(descontar ? 'Pedido listo e ingredientes actualizados.' : 'Pedido listo. No se descontaron ingredientes.');
+    } catch (error) { setErrorPreparacion(error instanceof Error ? error.message : 'No se pudo terminar. Revisa la conexión e inténtalo de nuevo.'); }
+    finally { setGuardandoPreparacion(false); }
+  };
+
+  const marcarPedidoPagado = async (pedido: Pedido, monto: number, fecha: string, corregirId?: string) => {
+    if (corregirId) {
+      await guardarPedidoDB({ ...pedido, ...corregirAbono(pedido, corregirId, monto, fecha, hoyISO()) });
+      refrescarDesdeCache();
+      avisar(`Abono de ${pedido.cliente_nombre} corregido.`);
+      return;
+    }
     const seña_pagada = sumarAbono(Number(pedido.precio_venta_total) || 0, Number(pedido.seña_pagada) || 0, monto);
     const historial_abonos = actualizarHistorialAbonos(pedido.historial_abonos, Number(pedido.seña_pagada) || 0, seña_pagada, fecha, crypto.randomUUID(), 'abono');
     await guardarPedidoDB({ ...pedido, seña_pagada, historial_abonos });
@@ -454,6 +516,21 @@ export default function ChefcitaApp() {
 
   return (
     <div className="min-h-[100dvh] pb-24 lg:pb-14">
+      {preparacion && <Sheet titulo="Ingredientes usados" subtitulo="Revisa cuánto usaste antes de descontarlo de lo que hay en casa." ancho="sm" onClose={() => { if (!guardandoPreparacion) setPreparacion(null); }} pie={<div className="space-y-2"><button type="button" disabled={guardandoPreparacion || lineasPreparacion.length === 0} className="btn btn-primary w-full" onClick={() => confirmarPreparacion(true)}>Descontar y marcar listo</button><button type="button" disabled={guardandoPreparacion} className="btn btn-secondary w-full" onClick={() => confirmarPreparacion(false)}>Marcar listo sin descontar</button></div>}>
+        <p className="mb-3 text-sm text-ink-soft">Puedes cambiar cada cantidad o poner 0. Para descontar se necesita conexión y sincronización al día. Al marcar listo, el pedido dejará de aparecer en la lista de compras.</p>
+        {preparacion.costo_incompleto && <p className="mb-3 text-sm text-bad">La receta tiene datos incompletos: revisa también sus ingredientes antes de descontar.</p>}
+        {lineasPreparacion.length === 0 && <p className="text-sm text-ink-soft">No hay cantidades disponibles para descontar.</p>}
+        <div className="space-y-3">{lineasPreparacion.map((linea) => <Campo key={linea.insumo.id} etiqueta={`${linea.insumo.nombre} (${linea.unidadBase})`} ayuda={`En casa: ${linea.enCasa} ${linea.unidadBase}`}><input className="input" inputMode="decimal" aria-label={`Cantidad usada de ${linea.insumo.nombre}`} value={cantidadesUsadas[linea.insumo.id] ?? ''} onChange={(e) => setCantidadesUsadas((prev) => ({ ...prev, [linea.insumo.id]: normalizarDecimal(e.target.value) }))} /></Campo>)}</div>
+        {errorPreparacion && <p role="alert" className="mt-3 text-sm text-bad">{errorPreparacion}</p>}
+      </Sheet>}
+      {entrega && <Sheet titulo="Fecha de entrega" subtitulo={`¿Cuándo entregaste el pedido de ${entrega.cliente_nombre}?`} ancho="sm" onClose={() => { if (!guardandoEntrega) setEntrega(null); }} pie={<button type="button" className="btn btn-primary w-full" disabled={!fechaEntregaReal || guardandoEntrega} onClick={async () => {
+        if (guardandoEntrega) return;
+        setGuardandoEntrega(true);
+        try { await guardarPedidoDB({ ...entrega, estado: 'entregado', fecha_entrega_real: fechaEntregaReal }); refrescarDesdeCache(); setEntrega(null); avisar(`Entregado a ${entrega.cliente_nombre}.`); }
+        catch { setErrorEntrega('No se pudo guardar la entrega. Inténtalo de nuevo.'); }
+        finally { setGuardandoEntrega(false); }
+      }}>{guardandoEntrega ? 'Guardando…' : 'Confirmar entrega'}</button>}><Campo etiqueta="Fecha en que se entregó"><input type="date" className="input" value={fechaEntregaReal} onChange={(e) => setFechaEntregaReal(e.target.value)} /></Campo>{ventas.some((v) => v.receta_id && v.receta_id === entrega.receta_id && v.fecha === fechaEntregaReal) && <p className="mt-3 text-sm text-bad">Ya hay una venta de este producto en esta fecha. Revisa si corresponde a este pedido para evitar contarlo dos veces.</p>}{errorEntrega && <p role="alert" className="mt-3 text-sm text-bad">{errorEntrega}</p>}</Sheet>}
+
       {/* Barra superior */}
       <header className="sticky top-0 z-30 border-b border-line/80 bg-paper/90 backdrop-blur-md">
         <div aria-hidden="true" className="bg-pastel h-[3px]" />
@@ -922,6 +999,7 @@ export default function ChefcitaApp() {
           fechaInicial={formVentasLote.fecha}
           recetaInicialId={formVentasLote.recetaId}
           recetas={recetas}
+          pedidos={pedidos}
           insumosMap={insumosMap}
           onGuardarPrecio={async (receta, precio, modo) => {
             const porPack = Math.max(1, receta.unidades_por_pack);

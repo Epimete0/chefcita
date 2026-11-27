@@ -3,6 +3,7 @@
 import { normalizarDecimal } from '@/lib/decimal';
 
 import React, { useMemo, useState } from 'react';
+import { posiblesDuplicados } from '@/lib/uso-diario';
 import { Insumo, Pedido, Receta, Venta } from '@/lib/types';
 import {
   calcularMontosVenta,
@@ -548,6 +549,7 @@ export function RegistrarVentasSheet({
   fechaInicial,
   recetaInicialId,
   recetas,
+  pedidos,
   insumosMap,
   onClose,
   onGuardarLote,
@@ -556,6 +558,7 @@ export function RegistrarVentasSheet({
   fechaInicial?: string;
   recetaInicialId?: string;
   recetas: Receta[];
+  pedidos: Pedido[];
   insumosMap: Map<string, Insumo>;
   onClose: () => void;
   onGuardarLote: (ventas: Array<Omit<Venta, 'id'>>) => Promise<void>;
@@ -650,6 +653,8 @@ export function RegistrarVentasSheet({
           insumosMap,
         })
       );
+      const coincidencias = ventasParaGuardar.flatMap((venta) => posiblesDuplicados(venta, pedidos));
+      if (coincidencias.length && !window.confirm(`Este producto coincide con un pedido registrado de ${[...new Set(coincidencias.map((p) => p.cliente_nombre))].join(', ')}. Los pedidos cuentan en el resumen al entregarlos. ¿Es una venta distinta y quieres guardarla?`)) return;
       await onGuardarLote(ventasParaGuardar);
       if (recordarPrecio && onGuardarPrecio) {
         for (let i = 0; i < lineas.length; i++) {
@@ -1100,7 +1105,7 @@ export default function VentasView({
   const infoDia = formatearFechaVenta(fechaVista);
 
   const pedidosEntregadosDia = useMemo(
-    () => pedidos.filter((p) => p.estado === 'entregado' && p.fecha_entrega === fechaVista),
+    () => pedidos.filter((p) => p.estado === 'entregado' && (p.fecha_entrega_real || p.fecha_entrega) === fechaVista),
     [pedidos, fechaVista]
   );
 
@@ -1115,7 +1120,7 @@ export default function VentasView({
     () =>
       pedidos.filter(
         (p) =>
-          p.estado === 'entregado' && (verTodosMeses || p.fecha_entrega.startsWith(mesVista))
+          p.estado === 'entregado' && (verTodosMeses || (p.fecha_entrega_real || p.fecha_entrega).startsWith(mesVista))
       ),
     [pedidos, verTodosMeses, mesVista]
   );

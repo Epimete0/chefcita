@@ -80,6 +80,7 @@ export interface MovimientoAbono {
   fecha: string;
   monto: number;
   tipo: 'abono' | 'ajuste';
+  correcciones?: Array<{ fecha: string; monto: number; corregidoEn: string }>;
 }
 
 export interface Pedido {
@@ -97,6 +98,8 @@ export interface Pedido {
   costo_incompleto?: boolean;
   seña_pagada: number;
   historial_abonos?: MovimientoAbono[];
+  stock_descontado?: boolean;
+  fecha_entrega_real?: string;
   notas: string;
   created_at?: string;
 }

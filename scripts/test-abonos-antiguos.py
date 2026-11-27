@@ -32,6 +32,9 @@ with sync_playwright() as p:
     tarjeta.get_by_role('button', name='Registrar abono o pago').click()
     page.get_by_role('dialog').locator('input[inputmode="numeric"]').fill('2.000')
     page.get_by_label('Fecha del pago').fill('2026-10-25')
+    page.once('dialog', lambda dialog: dialog.dismiss())
+    page.get_by_role('dialog').get_by_role('button', name='Cancelar').click()
+    assert page.get_by_role('dialog').locator('input[inputmode="numeric"]').input_value() == '2.000'
     page.get_by_role('button', name='Guardar abono').click()
     tarjeta.get_by_text('25/10/2026 · Abono: $2.000').wait_for()
     tarjeta.get_by_text('Saldo anterior sin detalle de fechas: $3.000').wait_for()

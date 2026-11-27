@@ -18,3 +18,9 @@ assert.deepEqual(actualizarHistorialAbonos(previo, 3000, 2000, '2026-11-27', '3'
 assert.deepEqual(actualizarHistorialAbonos(previo, 3000, 3000, '2026-11-27', '4', 'ajuste'), previo);
 assert.equal(saldoSinDetalle(5000, previo), 2000);
 assert.equal(saldoSinDetalle(3000, []), 3000);
+const { corregirAbono } = require('../src/lib/uso-diario.ts');
+const corregido = corregirAbono({ precio_venta_total: 10000, seña_pagada: 5000, historial_abonos: [{ id: 'pago', fecha: '2026-10-01', monto: 3000, tipo: 'abono' }] }, 'pago', 2500, '2026-10-02', '2026-11-27');
+assert.equal(corregido.seña_pagada, 4500);
+assert.equal(corregido.historial_abonos[0].correcciones[0].monto, 3000);
+assert.equal(corregido.historial_abonos[0].fecha, '2026-10-02');
+assert.throws(() => corregirAbono({ precio_venta_total: 10000, seña_pagada: 5000, historial_abonos: [{ id: 'pago', fecha: '2026-10-01', monto: 3000, tipo: 'abono' }] }, 'pago', 9000, '2026-10-02', '2026-11-27'));

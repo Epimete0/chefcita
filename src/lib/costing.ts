@@ -464,7 +464,7 @@ export function calcularListaCompras(
 ): ItemCompra[] {
   const mapa = new Map<string, ItemCompra>();
   const porCocinar = pedidos.filter(
-    (p) => p.estado === 'pendiente' || p.estado === 'en_preparacion'
+    (p) => !p.stock_descontado && (p.estado === 'pendiente' || p.estado === 'en_preparacion')
   );
 
   const recetasMap = new Map(recetas.map((receta) => [receta.id, receta]));

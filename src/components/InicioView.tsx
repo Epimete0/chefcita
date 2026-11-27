@@ -59,7 +59,7 @@ interface InicioViewProps {
   onEditarPedido: (pedido: Pedido) => void;
   onEditarVenta: (venta: Venta) => void;
   onCambiarEstadoPedido: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido, monto: number, fecha: string) => Promise<void>;
+  onMarcarPagado: (pedido: Pedido, monto: number, fecha: string, corregirId?: string) => Promise<void>;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -250,7 +250,7 @@ export default function InicioView(props: InicioViewProps) {
   );
 
   const entregadosMes = useMemo(
-    () => pedidos.filter((p) => p.estado === 'entregado' && p.fecha_entrega.startsWith(mesActual)),
+    () => pedidos.filter((p) => p.estado === 'entregado' && (p.fecha_entrega_real || p.fecha_entrega).startsWith(mesActual)),
     [pedidos, mesActual]
   );
 
@@ -259,6 +259,8 @@ export default function InicioView(props: InicioViewProps) {
   const gastadoMes = compras.filter((c) => c.fecha.startsWith(mesActual)).reduce((total, compra) => total + compra.total, 0);
   const vendidoPedidosMes = entregadosMes.reduce((s, p) => s + p.precio_venta_total, 0);
   const vendidoMesTotal = resumenVentasMes.totalVendido + vendidoPedidosMes;
+  const abonosRegistradosMes = pedidos.flatMap((p) => p.historial_abonos || []).filter((m) => m.tipo === 'abono' && m.fecha.startsWith(mesActual)).reduce((total, m) => total + m.monto, 0);
+  const cobradoRegistradoMes = resumenVentasMes.totalVendido + abonosRegistradosMes;
   const gananciaMes =
     resumenVentasMes.gananciaConocida + entregadosMes.reduce((s, p) => s + p.ganancia_neta, 0);
 
@@ -492,6 +494,7 @@ export default function InicioView(props: InicioViewProps) {
               <dd className="num font-display mt-2 text-xl font-bold sm:text-[1.625rem]">
                 {formatearMoneda(vendidoMesTotal)}
               </dd>
+              <div className="mt-1 text-xs text-ink-soft">Cobrado registrado este mes: <strong>{formatearMoneda(cobradoRegistradoMes)}</strong>. Incluye ventas directas y abonos con fecha; excluye saldos antiguos y ajustes.</div>
               {vendidoPedidosMes > 0 && resumenVentasMes.totalVendido > 0 && (
                 <div className="num mt-0.5 truncate text-xs text-ink-soft">
                   {formatearMoneda(resumenVentasMes.totalVendido)} diario ·{' '}

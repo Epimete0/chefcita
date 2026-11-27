@@ -20,7 +20,7 @@ import {
   CompraItem,
   UnidadMedida,
 } from './types';
-import { hoyISO } from './costing';
+import { convertirAUnidadBase, hoyISO } from './costing';
 import { confirmarPendiente, reconciliarPendientes, Pendientes } from './pendientes';
 import { aplicarCambiosLista, diferenciasLista, listaValida, CambioLista, EstadoLista } from './lista-compras';
 
@@ -1086,6 +1086,36 @@ export async function eliminarRecetaDB(id: string): Promise<void> {
   marcarPendiente('recetas', id, 'delete');
 }
 
+/** Descuenta y marca el pedido en una sola transacción confirmada por la nube. */
+export async function registrarPreparacionDB(pedidoId: string, consumos: Array<{ id: string; cantidadBase: number; stockEsperado: number; unidadBase: string }>): Promise<void> {
+  if (!navigator.onLine || hayCambiosPendientes()) throw new Error('Conéctate y espera a que los cambios pendientes se sincronicen antes de descontar ingredientes.');
+  const pedidoRef = doc(firestoreDb, 'pedidos', pedidoId);
+  const insumoRefs = consumos.map((consumo) => doc(firestoreDb, 'insumos', consumo.id));
+  const resultado = await runTransaction(firestoreDb, async (tx) => {
+    const pedidoSnap = await tx.get(pedidoRef);
+    const insumoSnaps = await Promise.all(insumoRefs.map((ref) => tx.get(ref)));
+    if (!pedidoSnap.exists()) throw new Error('No se encontró el pedido en la nube.');
+    const pedido = pedidoSnap.data() as Pedido;
+    if (pedido.stock_descontado || pedido.estado !== 'en_preparacion') throw new Error('Este pedido ya cambió. Actualiza la página y revísalo.');
+    const actualizados = insumoSnaps.map((snap, indice) => {
+      if (!snap.exists()) throw new Error('Falta un ingrediente en la nube.');
+      const insumo = { ...snap.data(), id: snap.id } as Insumo;
+      const consumo = consumos[indice];
+      const stock = convertirAUnidadBase(Number(insumo.stock_actual) || 0, insumo.unidad);
+      const factor = convertirAUnidadBase(1, insumo.unidad);
+      if (stock.base !== consumo.unidadBase || Math.abs(stock.valor - consumo.stockEsperado) > 0.000001 || consumo.cantidadBase < 0 || consumo.cantidadBase > stock.valor) throw new Error('Cambió lo que tienes en casa. Actualiza la página y revisa las cantidades.');
+      return { ...insumo, stock_actual: Math.round(((stock.valor - consumo.cantidadBase) / factor.valor) * 1000) / 1000 };
+    });
+    actualizados.forEach((insumo, indice) => tx.update(insumoRefs[indice], { stock_actual: insumo.stock_actual }));
+    tx.update(pedidoRef, { estado: 'listo', stock_descontado: true });
+    return { actualizados, pedido: { ...pedido, id: pedidoId, estado: 'listo' as const, stock_descontado: true } };
+  });
+  generacionLocal++;
+  const cache = leerCacheLocal();
+  const mapa = new Map(resultado.actualizados.map((i) => [i.id, i]));
+  guardarCacheLocal({ insumos: cache.insumos.map((i) => mapa.get(i.id) || i), pedidos: cache.pedidos.map((p) => p.id === pedidoId ? resultado.pedido : p) });
+}
+
 export async function guardarPedidoDB(
   pedido: Omit<Pedido, 'id'> & { id?: string }
 ): Promise<Pedido> {
@@ -1105,6 +1135,8 @@ export async function guardarPedidoDB(
     costo_incompleto: Boolean(pedido.costo_incompleto),
     seña_pagada: Number(pedido.seña_pagada) || 0,
     historial_abonos: Array.isArray(pedido.historial_abonos) ? pedido.historial_abonos : [],
+    stock_descontado: Boolean(pedido.stock_descontado),
+    ...(pedido.fecha_entrega_real ? { fecha_entrega_real: pedido.fecha_entrega_real } : {}),
     notas: pedido.notas?.trim() || '',
   };
 
