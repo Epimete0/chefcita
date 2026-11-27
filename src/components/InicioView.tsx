@@ -59,7 +59,7 @@ interface InicioViewProps {
   onEditarPedido: (pedido: Pedido) => void;
   onEditarVenta: (venta: Venta) => void;
   onCambiarEstadoPedido: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido) => void;
+  onMarcarPagado: (pedido: Pedido, monto: number) => Promise<void>;
 }
 
 /* -------------------------------------------------------------------------- */

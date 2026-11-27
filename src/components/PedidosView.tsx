@@ -1,6 +1,7 @@
 'use client';
 
 import { normalizarDecimal } from '@/lib/decimal';
+import { sumarAbono } from '@/lib/uso-diario';
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { actualizarListaComprasLocal } from '@/lib/supabase';
@@ -16,6 +17,7 @@ import {
   ItemCompra,
 } from '@/lib/costing';
 import {
+  useConfirmarSalida,
   Sheet,
   Campo,
   CampoDinero,
@@ -74,10 +76,14 @@ export function TarjetaPedido({
 }: {
   pedido: Pedido;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido) => void;
+  onMarcarPagado: (pedido: Pedido, monto: number) => Promise<void>;
   onEditar: (pedido: Pedido) => void;
 }) {
   const [copiado, setCopiado] = useState(false);
+  const [mostrarAbono, setMostrarAbono] = useState(false);
+  const [montoAbono, setMontoAbono] = useState('');
+  const [errorAbono, setErrorAbono] = useState('');
+  const [guardandoAbono, setGuardandoAbono] = useState(false);
   const fecha = describirFecha(pedido.fecha_entrega);
   const entregado = pedido.estado === 'entregado';
   const faltaCobrar = Math.max(0, (Number(pedido.precio_venta_total) || 0) - (Number(pedido.seña_pagada) || 0));
@@ -114,6 +120,7 @@ export function TarjetaPedido({
     pedido.estado === 'pendiente' ? 0 : pedido.estado === 'en_preparacion' ? 1 : 2;
 
   return (
+    <>
     <article className={`card card-interactive flex min-w-0 flex-col justify-between p-4 sm:p-5 ${acentoUrgencia}`}>
       <div>
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
@@ -208,9 +215,24 @@ export function TarjetaPedido({
             </button>
           )}
         </div>
-        {faltaCobrar > 0 && <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => onMarcarPagado(pedido)}>Registrar pago completo</button>}
+        {faltaCobrar > 0 && <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => { setMontoAbono(''); setErrorAbono(''); setMostrarAbono(true); }}>Registrar abono o pago</button>}
       </div>
     </article>
+    {mostrarAbono && <Sheet titulo="Registrar abono" subtitulo={`Saldo pendiente: ${formatearMoneda(faltaCobrar)}`} onClose={() => { if (!guardandoAbono) setMostrarAbono(false); }} ancho="sm" pie={<div className="flex gap-3"><button type="button" className="btn btn-secondary flex-1" disabled={guardandoAbono} onClick={() => setMostrarAbono(false)}>Cancelar</button><button type="button" className="btn btn-primary flex-1" disabled={guardandoAbono} onClick={async () => {
+      try {
+        const monto = Number(montoAbono);
+        sumarAbono(Number(pedido.precio_venta_total) || 0, Number(pedido.seña_pagada) || 0, monto);
+        setGuardandoAbono(true);
+        setErrorAbono('');
+        await onMarcarPagado(pedido, monto);
+        setMostrarAbono(false);
+      } catch (error) { setErrorAbono(error instanceof Error ? error.message : 'No se pudo guardar el abono.'); }
+      finally { setGuardandoAbono(false); }
+    }}>{guardandoAbono ? 'Guardando…' : 'Guardar abono'}</button></div>}>
+      <Campo etiqueta="Monto recibido" error={errorAbono}><CampoDinero value={montoAbono} onChange={setMontoAbono} placeholder="0" autoFocus /></Campo>
+      <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => setMontoAbono(String(faltaCobrar))}>Usar saldo completo</button>
+    </Sheet>}
+    </>
   );
 }
 
@@ -263,6 +285,7 @@ export function PedidoFormSheet({
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
+  const cerrarConAviso = useConfirmarSalida(onClose, [cliente, recetaId, unidades, fecha, precio, abono, notas]);
 
   const receta = recetas.find((r) => r.id === recetaId) || recetaDePartida;
   const unidadesNum = Number(unidades) || 0;
@@ -343,7 +366,7 @@ export function PedidoFormSheet({
   return (
     <Sheet
       titulo={pedidoInicial ? 'Editar pedido' : 'Nuevo pedido'}
-      onClose={onClose}
+      onClose={cerrarConAviso}
       pie={
         <div>
           {intento && hayErrores ? (
@@ -376,7 +399,7 @@ export function PedidoFormSheet({
                 <Trash size={20} />
               </button>
             )}
-            <button type="button" className="btn btn-secondary flex-1" onClick={onClose}>
+            <button type="button" className="btn btn-secondary flex-1" onClick={cerrarConAviso}>
               Cancelar
             </button>
             <button type="submit" form="form-pedido" disabled={guardando} className="btn btn-primary flex-1">
@@ -876,7 +899,7 @@ export default function PedidosView({
   onNuevo: () => void;
   onEditar: (pedido: Pedido) => void;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido) => void;
+  onMarcarPagado: (pedido: Pedido, monto: number) => Promise<void>;
   onCrearProducto: () => void;
   onAnotarCompra?: (items: ItemCompra[], nombresNuevos: string[]) => void;
 }) {

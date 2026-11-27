@@ -22,6 +22,7 @@ import {
   EncabezadoVista,
   Etiqueta,
   Segmentos,
+  useConfirmarSalida,
   Sheet,
   Vacio,
   AvisoFaltaCompletar,
@@ -585,6 +586,7 @@ export function RegistrarVentasSheet({
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
   const [recordarPrecio, setRecordarPrecio] = useState(false);
+  const cerrarConAviso = useConfirmarSalida(onClose, [fecha, lineas, referencia, notas, recordarPrecio]);
 
   const recetasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -672,7 +674,7 @@ export function RegistrarVentasSheet({
       subtitulo="Elige la fecha y toca todo lo que vendiste ese día."
       ancho="lg"
       alta
-      onClose={onClose}
+      onClose={cerrarConAviso}
       pie={
         <div>
           {intento && hayErrores ? (
@@ -700,7 +702,7 @@ export function RegistrarVentasSheet({
             </div>
           )}
           <div className="flex items-center gap-3">
-            <button type="button" className="btn btn-secondary flex-1" onClick={onClose}>
+            <button type="button" className="btn btn-secondary flex-1" onClick={cerrarConAviso}>
               Cancelar
             </button>
             <button
@@ -869,6 +871,7 @@ export function EditarVentaSheet({
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
+  const cerrarConAviso = useConfirmarSalida(onClose, [fecha, draft, referencia, notas]);
 
   const ev = evaluarDraft(draft, recetasMap, insumosMap);
   const hayErrores = !ev.productoNombre || ev.cantidad <= 0 || !ev.tienePrecioIngresado;
@@ -919,7 +922,7 @@ export function EditarVentaSheet({
     <Sheet
       titulo="Editar venta"
       subtitulo="Puedes corregir la fecha, la cantidad o el monto cobrado."
-      onClose={onClose}
+      onClose={cerrarConAviso}
       pie={
         <div>
           {intento && hayErrores ? (
@@ -936,7 +939,7 @@ export function EditarVentaSheet({
           >
             <Trash size={20} />
           </button>
-          <button type="button" className="btn btn-secondary flex-1" onClick={onClose}>
+          <button type="button" className="btn btn-secondary flex-1" onClick={cerrarConAviso}>
             Cancelar
           </button>
           <button

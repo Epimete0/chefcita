@@ -21,6 +21,7 @@ import {
   Confirmar,
   EncabezadoVista,
   Etiqueta,
+  useConfirmarSalida,
   Sheet,
   Vacio,
   mostrarPrimerError,
@@ -343,6 +344,7 @@ export function CompraFormSheet({
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
+  const cerrarConAviso = useConfirmarSalida(onClose, [fecha, lugar, notas, actualizarPrecios, lineas]);
 
   const yaAgregados = new Set(lineas.map((l) => l.insumoId).filter(Boolean));
   const disponibles = ordenados.filter((i) => !yaAgregados.has(i.id));
@@ -430,7 +432,7 @@ export function CompraFormSheet({
       }
       ancho="lg"
       alta
-      onClose={onClose}
+      onClose={cerrarConAviso}
       pie={
         <div>
           {intento && hayErrores ? (
@@ -459,7 +461,7 @@ export function CompraFormSheet({
                 <Trash size={20} />
               </button>
             )}
-            <button type="button" className="btn btn-secondary flex-1" onClick={onClose}>
+            <button type="button" className="btn btn-secondary flex-1" onClick={cerrarConAviso}>
               Cancelar
             </button>
             <button

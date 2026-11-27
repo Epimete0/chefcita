@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { segundosRestantes, Temporizador } from '@/lib/uso-diario';
 import { Insumo, Receta, DesgloseItemCosto } from '@/lib/types';
 import {
   calcularCostosReceta,
@@ -98,9 +99,20 @@ export default function RecipeDetailView({
   const [veces, setVeces] = useState(1);
   const [marcados, setMarcados] = useState<Record<string, boolean>>({});
   const [pasosHechos, setPasosHechos] = useState<Record<string, boolean>>({});
-  const [timerPaso, setTimerPaso] = useState<string | null>(null);
-  const [timerSeg, setTimerSeg] = useState(0);
-  const [timerCorriendo, setTimerCorriendo] = useState(false);
+  const [temporizador, setTemporizador] = useState<Temporizador | null>(null);
+  const [ahora, setAhora] = useState(0);
+  const claveTimer = `chefcita-temporizador-${receta.id}`;
+  const timerPaso = temporizador?.pasoId;
+  const timerSeg = temporizador ? segundosRestantes(temporizador, ahora) : 0;
+  const timerCorriendo = temporizador?.terminaEn != null && timerSeg > 0;
+  const guardarTemporizador = (nuevo: Temporizador | null) => {
+    setTemporizador(nuevo);
+    setAhora(Date.now());
+    try {
+      if (nuevo) localStorage.setItem(claveTimer, JSON.stringify(nuevo));
+      else localStorage.removeItem(claveTimer);
+    } catch { /* El temporizador sigue funcionando durante esta visita. */ }
+  };
   const [copiadoIngredientes, setCopiadoIngredientes] = useState(false);
 
   // Si el precio guardado cambia (por ejemplo al editar el producto), el campo lo refleja
@@ -111,18 +123,21 @@ export default function RecipeDetailView({
   }
 
   useEffect(() => {
-    if (!timerCorriendo) return;
-    const intervalo = setInterval(() => {
-      setTimerSeg((prev) => {
-        if (prev <= 1) {
-          setTimerCorriendo(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(intervalo);
-  }, [timerCorriendo]);
+    let activo = true;
+    Promise.resolve().then(() => {
+      if (!activo) return;
+      setAhora(Date.now());
+      try {
+        const guardado = localStorage.getItem(claveTimer);
+        const valor = guardado ? JSON.parse(guardado) : null;
+        setTemporizador(valor && typeof valor.pasoId === 'string' && (valor.terminaEn === null || typeof valor.terminaEn === 'number') && typeof valor.segundosPausados === 'number' ? valor : null);
+      } catch { setTemporizador(null); }
+    });
+    const actualizar = () => setAhora(Date.now());
+    const intervalo = setInterval(actualizar, 1000);
+    document.addEventListener('visibilitychange', actualizar);
+    return () => { activo = false; clearInterval(intervalo); document.removeEventListener('visibilitychange', actualizar); };
+  }, [claveTimer]);
 
   const unidPack = Math.max(1, receta.unidades_por_pack || 1);
   const vendeEnPack = unidPack > 1;
@@ -544,6 +559,7 @@ export default function RecipeDetailView({
       {/* ================================ PREPARAR ================================ */}
       {pestana === 'preparar' && (
         <div className="space-y-6">
+          <p className="text-sm text-ink-soft">El temporizador muestra el tiempo al volver a esta receta, pero no emite una alarma. Usa también el temporizador de tu teléfono si necesitas un aviso.</p>
           {timerPaso && (
             <div className="sticky top-[74px] z-20 flex items-center justify-between gap-3 rounded-2xl bg-ink px-5 py-3 text-white shadow-[0_8px_24px_rgba(54,32,41,0.25)]">
               <div className="flex items-center gap-3">
@@ -556,7 +572,7 @@ export default function RecipeDetailView({
                 {timerSeg > 0 && (
                   <button
                     type="button"
-                    onClick={() => setTimerCorriendo((v) => !v)}
+                    onClick={() => temporizador && guardarTemporizador(timerCorriendo ? { ...temporizador, terminaEn: null, segundosPausados: segundosRestantes(temporizador, Date.now()) } : { ...temporizador, terminaEn: Date.now() + temporizador.segundosPausados * 1000 })}
                     className="btn btn-sm bg-white text-ink"
                   >
                     {timerCorriendo ? <Pause size={16} weight="fill" /> : <Play size={16} weight="fill" />}
@@ -567,8 +583,7 @@ export default function RecipeDetailView({
                   type="button"
                   aria-label="Cerrar temporizador"
                   onClick={() => {
-                    setTimerCorriendo(false);
-                    setTimerPaso(null);
+                    guardarTemporizador(null);
                   }}
                   className="flex h-[38px] w-[38px] cursor-pointer items-center justify-center rounded-[10px] bg-white/15 hover:bg-white/25"
                 >
@@ -780,9 +795,7 @@ export default function RecipeDetailView({
                             <button
                               type="button"
                               onClick={() => {
-                                setTimerPaso(paso.id);
-                                setTimerSeg(paso.tiempo_timer_min! * 60);
-                                setTimerCorriendo(true);
+                                guardarTemporizador({ pasoId: paso.id, terminaEn: Date.now() + paso.tiempo_timer_min! * 60000, segundosPausados: 0 });
                               }}
                               className="btn btn-sm btn-secondary mt-2"
                             >

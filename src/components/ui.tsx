@@ -1,7 +1,15 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X } from '@phosphor-icons/react';
+
+export function useConfirmarSalida(onClose: () => void, datos: unknown) {
+  const inicial = useRef(JSON.stringify(datos));
+  return () => {
+    if (JSON.stringify(datos) !== inicial.current && !window.confirm('Tienes cambios sin guardar. ¿Quieres salir y descartarlos?')) return;
+    onClose();
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Hoja / diálogo: sube desde abajo en celular, centrada en computador         */

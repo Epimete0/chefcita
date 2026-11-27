@@ -10,7 +10,7 @@ import {
   formatearCantidad,
   NOMBRE_UNIDAD,
 } from '@/lib/costing';
-import { Sheet, Campo, CampoDinero, Segmentos, Vacio, EncabezadoVista, Confirmar, Etiqueta } from './ui';
+import { useConfirmarSalida, Sheet, Campo, CampoDinero, Segmentos, Vacio, EncabezadoVista, Confirmar, Etiqueta } from './ui';
 import { Plus, MagnifyingGlass, CaretRight, Basket, Trash, ShoppingCart } from '@phosphor-icons/react';
 
 const UNIDADES: UnidadMedida[] = ['g', 'kg', 'ml', 'l', 'u', 'cm'];
@@ -51,6 +51,7 @@ export function InsumoFormSheet({
   const [intentoGuardar, setIntentoGuardar] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
+  const cerrarConAviso = useConfirmarSalida(onClose, [tipo, nombre, precio, cantidad, unidad, stock, proveedor, notas]);
 
   const esEnvase = tipo === 'empaque';
   const precioNum = Number(precio) || 0;
@@ -131,7 +132,7 @@ export function InsumoFormSheet({
         insumoInicial ? `Editar ${insumoInicial.nombre}` : esEnvase ? 'Nuevo envase' : 'Nuevo ingrediente'
       }
       subtitulo="Anota el paquete tal como lo compras. Nosotros sacamos la cuenta de cuánto usas en cada receta."
-      onClose={onClose}
+      onClose={cerrarConAviso}
       pie={
         <div className="flex items-center gap-3">
           {insumoInicial && onEliminar && (
@@ -144,7 +145,7 @@ export function InsumoFormSheet({
               <Trash size={20} />
             </button>
           )}
-          <button type="button" className="btn btn-secondary flex-1" onClick={onClose}>
+          <button type="button" className="btn btn-secondary flex-1" onClick={cerrarConAviso}>
             Cancelar
           </button>
           <button type="submit" form="form-insumo" disabled={guardando} className="btn btn-primary flex-1">

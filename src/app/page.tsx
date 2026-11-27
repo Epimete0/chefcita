@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { sumarAbono } from '@/lib/uso-diario';
 import {
   EstadoPedido,
   Insumo,
@@ -308,10 +309,11 @@ export default function ChefcitaApp() {
     refrescarDesdeCache();
   };
 
-  const marcarPedidoPagado = async (pedido: Pedido) => {
-    await guardarPedidoDB({ ...pedido, seña_pagada: pedido.precio_venta_total });
+  const marcarPedidoPagado = async (pedido: Pedido, monto: number) => {
+    const seña_pagada = sumarAbono(Number(pedido.precio_venta_total) || 0, Number(pedido.seña_pagada) || 0, monto);
+    await guardarPedidoDB({ ...pedido, seña_pagada });
     refrescarDesdeCache();
-    avisar(`Pago de ${pedido.cliente_nombre} registrado.`);
+    avisar(`Abono de ${pedido.cliente_nombre} registrado.`);
   };
 
   const eliminarPedido = async (id: string) => {
