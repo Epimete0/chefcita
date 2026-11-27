@@ -329,9 +329,10 @@ export function PedidoFormSheet({
   const errores = {
     cliente: !cliente.trim() ? 'Anota para quién es.' : '',
     unidades: unidadesNum <= 0 ? 'Indica cuántas unidades.' : '',
+    fechaAbono: !pedidoInicial && Number(abono) > 0 && !fechaAbonoInicial ? 'Indica la fecha del primer abono.' : '',
   };
 
-  const hayErrores = !receta || Boolean(errores.cliente || errores.unidades);
+  const hayErrores = !receta || Boolean(errores.cliente || errores.unidades || errores.fechaAbono);
 
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -567,7 +568,7 @@ export function PedidoFormSheet({
         </div>
 
         {pedidoInicial && <p className="text-sm text-ink-soft">Si corriges el total abonado, se registrará un ajuste con la fecha de hoy. Para anotar un nuevo pago, usa «Registrar abono o pago».</p>}
-        {!pedidoInicial && Number(abono) > 0 && <Campo etiqueta="Fecha del primer abono"><input type="date" className="input" required value={fechaAbonoInicial} onChange={(e) => setFechaAbonoInicial(e.target.value)} /></Campo>}
+        {!pedidoInicial && Number(abono) > 0 && <Campo etiqueta="Fecha del primer abono" error={intento ? errores.fechaAbono : undefined}><input type="date" className="input" required value={fechaAbonoInicial} onChange={(e) => setFechaAbonoInicial(e.target.value)} /></Campo>}
 
         <Campo etiqueta="Notas (opcional)">
           <input
