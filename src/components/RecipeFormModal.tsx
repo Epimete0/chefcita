@@ -2,7 +2,7 @@
 
 import { normalizarDecimal } from '@/lib/decimal';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Insumo,
   Receta,
@@ -381,7 +381,7 @@ export default function RecipeFormModal({
       insumo_id: it.insumo_id,
       receta_id_componente: it.receta_id_componente,
       seccion: it.seccion,
-      cantidad: String(it.cantidad),
+      cantidad: Number(it.cantidad) > 0 ? String(it.cantidad) : '',
       unidad: it.unidad,
       nota: it.nota || '',
     }))
@@ -417,6 +417,12 @@ export default function RecipeFormModal({
       : [{ tempId: 'p-1', etapa: '', instruccion: '', minutos: '', tip_secreto: '' }];
   });
   const [notas, setNotas] = useState(recetaInicial?.notas_chefcita || '');
+  const datosFormulario = JSON.stringify({ nombre, esBase, rendCantidad, rendUnidad, modoVenta, unidadesPack, nombrePack, items, extras, costoManoObra, marcadoIncompleto, precio, pasos, notas });
+  const datosIniciales = useRef(datosFormulario);
+  const cerrarConAviso = () => {
+    if (datosFormulario !== datosIniciales.current && !window.confirm('Tienes cambios sin guardar. ¿Quieres salir y descartarlos?')) return;
+    onClose();
+  };
 
   const insumosMap = useMemo(
     () => new Map<string, Insumo>(insumos.map((i) => [i.id, i])),
@@ -468,7 +474,8 @@ export default function RecipeFormModal({
     };
   }, [items, insumosMap, recetasMap, extras, costoManoObra, rend, unidPack]);
 
-  const esCostoIncompleto = marcadoIncompleto || costos.total <= 0 || costos.tieneSinPrecio;
+  const sinCantidad = items.filter((it) => !(Number(it.cantidad) > 0)).length;
+  const esCostoIncompleto = marcadoIncompleto || costos.total <= 0 || costos.tieneSinPrecio || sinCantidad > 0;
 
   const sugerencias = [
     { id: 'ajustado', nombre: 'Ajustado', margen: 45 },
@@ -557,11 +564,11 @@ export default function RecipeFormModal({
           notas_chefcita: notas,
           color_tag: recetaInicial?.color_tag || 'rose',
           favorita: recetaInicial?.favorita ?? true,
-          costo_incompleto: marcadoIncompleto || costos.tieneSinPrecio,
+          costo_incompleto: marcadoIncompleto,
           es_base: esBase,
         },
         items
-          .filter((it) => Number(it.cantidad) > 0 && (it.receta_id_componente || insumosMap.has(it.insumo_id)))
+          .filter((it) => it.receta_id_componente || insumosMap.has(it.insumo_id))
           .map((it, idx) => ({
             insumo_id: it.insumo_id,
             ...(it.receta_id_componente ? { receta_id_componente: it.receta_id_componente } : {}),
@@ -589,12 +596,11 @@ export default function RecipeFormModal({
 
   const esUltimo = paso === PASOS_ASISTENTE.length - 1;
   const itemsDe = (s: SeccionRecetaItem) => items.filter((it) => it.seccion === s);
-  const sinCantidad = items.filter((it) => !(Number(it.cantidad) > 0)).length;
 
   return (
     <Sheet
       titulo={editando ? `Editar ${recetaInicial!.nombre}` : 'Nuevo producto'}
-      onClose={onClose}
+      onClose={cerrarConAviso}
       ancho="lg"
       alta
       subtitulo={
@@ -650,7 +656,7 @@ export default function RecipeFormModal({
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={() => (paso === 0 ? onClose() : irA(paso - 1))}
+              onClick={() => (paso === 0 ? cerrarConAviso() : irA(paso - 1))}
             >
               {paso === 0 ? (
                 'Cancelar'
@@ -959,9 +965,11 @@ export default function RecipeFormModal({
               {esCostoIncompleto ? (
                 <div className="space-y-3 rounded-xl bg-warn-soft px-4 py-3 text-[0.9375rem] font-medium text-warn">
                   <p>
-                    {costos.tieneSinPrecio
-                      ? 'Hay ingredientes usados en esta receta que aún no tienen precio, por eso no calculamos ganancia ni precios sugeridos.'
-                      : 'Este producto está marcado como incompleto, por eso aún no calculamos ganancia ni precios sugeridos.'}
+                    {sinCantidad > 0
+                      ? 'Falta indicar cuánto usas de algunos ingredientes. Los guardaremos para que puedas completarlos después.'
+                      : costos.tieneSinPrecio
+                        ? 'Hay ingredientes usados en esta receta que aún no tienen precio, por eso no calculamos ganancia ni precios sugeridos.'
+                        : 'Este producto está marcado como incompleto, por eso aún no calculamos ganancia ni precios sugeridos.'}
                   </p>
                   {marcadoIncompleto && !costos.tieneSinPrecio && (
                     <button

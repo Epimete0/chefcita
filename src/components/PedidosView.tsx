@@ -51,7 +51,7 @@ const ESTADO: Record<EstadoPedido, { texto: string; tono: Tono }> = {
 const SIGUIENTE: Record<EstadoPedido, { estado: EstadoPedido; accion: string } | null> = {
   pendiente: { estado: 'en_preparacion', accion: 'Empezar a preparar' },
   en_preparacion: { estado: 'listo', accion: 'Ya está listo' },
-  listo: { estado: 'entregado', accion: 'Entregado y pagado' },
+  listo: { estado: 'entregado', accion: 'Marcar entregado' },
   entregado: null,
 };
 
@@ -69,16 +69,18 @@ const TONO_FECHA: Record<string, Tono> = {
 export function TarjetaPedido({
   pedido,
   onCambiarEstado,
+  onMarcarPagado,
   onEditar,
 }: {
   pedido: Pedido;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
+  onMarcarPagado: (pedido: Pedido) => void;
   onEditar: (pedido: Pedido) => void;
 }) {
   const [copiado, setCopiado] = useState(false);
   const fecha = describirFecha(pedido.fecha_entrega);
   const entregado = pedido.estado === 'entregado';
-  const faltaCobrar = Math.max(0, pedido.precio_venta_total - pedido.seña_pagada);
+  const faltaCobrar = Math.max(0, (Number(pedido.precio_venta_total) || 0) - (Number(pedido.seña_pagada) || 0));
   const siguiente = SIGUIENTE[pedido.estado];
 
   const copiarPedido = async () => {
@@ -87,12 +89,10 @@ export function TarjetaPedido({
       `${pedido.unidades_totales} × ${pedido.receta_nombre_snapshot}`,
       `Entrega: ${fecha.texto.replace('Atrasado · ', '')}`,
       `Total: ${formatearMoneda(pedido.precio_venta_total)}`,
-      ...(pedido.seña_pagada > 0 && !entregado
+      ...(pedido.seña_pagada > 0
         ? [`Abonado: ${formatearMoneda(pedido.seña_pagada)}`]
         : []),
-      ...(!entregado
-        ? [faltaCobrar > 0 ? `Falta cobrar: ${formatearMoneda(faltaCobrar)}` : 'Pagado completo']
-        : []),
+      ...(pedido.precio_venta_total > 0 ? [faltaCobrar > 0 ? `Falta cobrar: ${formatearMoneda(faltaCobrar)}` : 'Pagado completo'] : []),
     ].join('\n');
     try {
       await navigator.clipboard.writeText(lineas);
@@ -172,7 +172,7 @@ export function TarjetaPedido({
       </div>
 
       <div className="mt-4 border-t border-line pt-3">
-        {!entregado && pedido.seña_pagada > 0 && faltaCobrar > 0 && pedido.precio_venta_total > 0 && (
+        {pedido.seña_pagada > 0 && faltaCobrar > 0 && pedido.precio_venta_total > 0 && (
           <div className="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-sunken">
             <div
               className="h-full rounded-full bg-ok transition-[width] duration-300"
@@ -185,13 +185,9 @@ export function TarjetaPedido({
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="num text-sm text-ink-soft">
             Total {formatearMoneda(pedido.precio_venta_total)}
-            {pedido.seña_pagada > 0 && !entregado && ` · abonó ${formatearMoneda(pedido.seña_pagada)}`}
+            {pedido.seña_pagada > 0 && ` · abonó ${formatearMoneda(pedido.seña_pagada)}`}
             <div className="text-[0.9375rem] font-bold text-ink">
-              {entregado
-                ? `Ganaste ${formatearMoneda(pedido.ganancia_neta)}`
-                : faltaCobrar > 0
-                  ? `Falta cobrar ${formatearMoneda(faltaCobrar)}`
-                  : 'Ya está pagado'}
+              {pedido.precio_venta_total <= 0 ? 'Precio por definir' : faltaCobrar > 0 ? `Falta cobrar ${formatearMoneda(faltaCobrar)}` : 'Pagado'}
             </div>
           </div>
           {siguiente ? (
@@ -212,6 +208,7 @@ export function TarjetaPedido({
             </button>
           )}
         </div>
+        {faltaCobrar > 0 && <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => onMarcarPagado(pedido)}>Registrar pago completo</button>}
       </div>
     </article>
   );
@@ -318,6 +315,7 @@ export function PedidoFormSheet({
         costo_total_estimado: costo,
         precio_venta_total: precioFinal,
         ganancia_neta: ganancia,
+        costo_incompleto: Boolean(resumen?.costoIncompleto),
         seña_pagada: Number(abono) || 0,
         notas,
       });
@@ -832,8 +830,7 @@ function ListaCompras({
               </ul>
               {faltantes.length > 0 && (
                 <p className="mt-2 text-sm text-ink-soft">
-                  Estos salen solos de tus pedidos. Desaparecen cuando anotas la compra, porque se suma a lo
-                  que tienes en casa.
+                  Estos salen de tus pedidos. Las compras suman a lo que tienes en casa; al cocinar, actualiza esa cantidad en Ingredientes.
                 </p>
               )}
             </section>
@@ -868,16 +865,18 @@ export default function PedidosView({
   onNuevo,
   onEditar,
   onCambiarEstado,
+  onMarcarPagado,
   onCrearProducto,
   onAnotarCompra,
 }: {
   pedidos: Pedido[];
   recetas: Receta[];
   insumosMap: Map<string, Insumo>;
-  pestanaInicial?: 'pendientes' | 'compras' | 'entregados';
+  pestanaInicial?: 'pendientes' | 'compras' | 'entregados' | 'cobros';
   onNuevo: () => void;
   onEditar: (pedido: Pedido) => void;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
+  onMarcarPagado: (pedido: Pedido) => void;
   onCrearProducto: () => void;
   onAnotarCompra?: (items: ItemCompra[], nombresNuevos: string[]) => void;
 }) {
@@ -898,6 +897,7 @@ export default function PedidosView({
         .sort((a, b) => b.fecha_entrega.localeCompare(a.fecha_entrega)),
     [pedidos]
   );
+  const porCobrar = pedidos.filter((p) => (Number(p.precio_venta_total) || 0) > (Number(p.seña_pagada) || 0));
   const q = busqueda.trim().toLowerCase();
   const pendientesVisibles = useMemo(
     () =>
@@ -945,7 +945,7 @@ export default function PedidosView({
         )}
       </EncabezadoVista>
 
-      {pedidos.length === 0 && pestana !== 'compras' ? (
+      {pedidos.length === 0 && pestana !== 'compras' && pestana !== 'cobros' ? (
         sinProductos ? (
           <Vacio
             icono={<ClipboardText size={28} weight="duotone" />}
@@ -990,6 +990,7 @@ export default function PedidosView({
                   cuenta: lista.filter((i) => i.faltante > 0).length,
                 },
                 { id: 'entregados', etiqueta: 'Entregados' },
+                { id: 'cobros', etiqueta: 'Por cobrar', cuenta: porCobrar.length },
               ]}
               valor={pestana}
               onChange={setPestana}
@@ -1024,7 +1025,7 @@ export default function PedidosView({
             ) : (
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                 {pendientesVisibles.map((p) => (
-                  <TarjetaPedido key={p.id} pedido={p} onCambiarEstado={onCambiarEstado} onEditar={onEditar} />
+                  <TarjetaPedido key={p.id} pedido={p} onCambiarEstado={onCambiarEstado} onMarcarPagado={onMarcarPagado} onEditar={onEditar} />
                 ))}
               </div>
             ))}
@@ -1038,6 +1039,8 @@ export default function PedidosView({
             />
           )}
 
+          {pestana === 'cobros' && (porCobrar.length === 0 ? <p className="card-sunken px-5 py-8 text-center">No hay pagos pendientes.</p> : <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">{porCobrar.map((p) => <TarjetaPedido key={p.id} pedido={p} onCambiarEstado={onCambiarEstado} onMarcarPagado={onMarcarPagado} onEditar={onEditar} />)}</div>)}
+
           {pestana === 'entregados' &&
             (entregados.length === 0 ? (
               <p className="card-sunken px-5 py-8 text-center text-[0.9375rem] text-ink-soft">
@@ -1050,7 +1053,7 @@ export default function PedidosView({
             ) : (
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
                 {entregadosVisibles.map((p) => (
-                  <TarjetaPedido key={p.id} pedido={p} onCambiarEstado={onCambiarEstado} onEditar={onEditar} />
+                  <TarjetaPedido key={p.id} pedido={p} onCambiarEstado={onCambiarEstado} onMarcarPagado={onMarcarPagado} onEditar={onEditar} />
                 ))}
               </div>
             ))}

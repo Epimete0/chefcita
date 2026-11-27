@@ -146,6 +146,7 @@ export function calcularCostosReceta(
   let tieneInsumoSinPrecio = false;
 
   for (const item of receta.items || []) {
+    if (!(Number(item.cantidad) > 0)) tieneInsumoSinPrecio = true;
     const insumo = insumosMap.get(item.insumo_id) || item.insumo;
     const componente = item.receta_id_componente ? recetasMap.get(item.receta_id_componente) : undefined;
     const invalido = Boolean(item.receta_id_componente && (!componente || camino.has(item.receta_id_componente) || camino.size >= 20));
@@ -296,6 +297,11 @@ export function calcularCostosReceta(
     itemsRelleno,
     itemsEmpaque,
   };
+}
+
+/** Saldo pendiente de todos los pedidos, incluidos los ya entregados. */
+export function totalPorCobrar(pedidos: Pedido[]): number {
+  return pedidos.reduce((total, pedido) => total + Math.max(0, (Number(pedido.precio_venta_total) || 0) - (Number(pedido.seña_pagada) || 0)), 0);
 }
 
 const FORMATO_PESOS = new Intl.NumberFormat('es-CL', {

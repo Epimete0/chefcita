@@ -1,5 +1,6 @@
 from playwright.sync_api import sync_playwright
 from urllib.request import Request, urlopen
+import re
 
 BASE = 'http://localhost:3013'
 def red(route):
@@ -137,4 +138,48 @@ with sync_playwright() as p:
         page.reload(wait_until='domcontentloaded')
         page.wait_for_function("(() => { const xs = JSON.parse(localStorage.getItem('chefcita_lista_compras_v1') || '{}').manuales || []; return !xs.some(x => x.nombre === 'Caja simultánea') && ['Cinta simultánea', 'Bolsa simultánea'].every(n => xs.some(x => x.nombre === n)); })()", timeout=60000)
     print('Eliminación y alta simultáneas conservadas tras recargar', flush=True)
+
+    # Una receta conserva las líneas sin cantidad y permite completarlas después.
+    a.get_by_role('button', name='Productos', exact=True).first.click()
+    a.get_by_role('button', name='Nuevo producto').click()
+    a.get_by_placeholder('Ej: Brownies sin azúcar').fill('Receta incompleta ficticia')
+    a.once('dialog', lambda dialog: dialog.dismiss())
+    a.get_by_role('dialog').get_by_role('button', name='Cerrar').click()
+    assert a.get_by_placeholder('Ej: Brownies sin azúcar').input_value() == 'Receta incompleta ficticia'
+    a.get_by_placeholder('12', exact=True).fill('1')
+    a.get_by_role('button', name='Siguiente').click()
+    a.get_by_label('Agregar a Ingredientes').select_option(id_harina)
+    a.get_by_label('Agregar a Ingredientes').select_option(id_harina)
+    a.get_by_label('Cantidad de Harina ficticia').first.fill('0,5')
+    for _ in range(3): a.get_by_role('button', name='Siguiente').click()
+    a.get_by_role('button', name='Guardar producto').click()
+    a.wait_for_function("JSON.parse(localStorage.getItem('chefcita_real_recetas_v3') || '[]').some(r => r.nombre === 'Receta incompleta ficticia' && r.items.length === 2 && r.items.some(i => i.cantidad === 0))", timeout=15000)
+    a.get_by_text('Aún no calculamos la ganancia real').wait_for()
+    a.get_by_role('button', name='Editar', exact=True).click()
+    a.get_by_role('button', name='Siguiente').click()
+    a.get_by_label('Cantidad de Harina ficticia').last.fill('0,25')
+    a.get_by_role('button', name='Guardar cambios').click()
+    a.wait_for_function("JSON.parse(localStorage.getItem('chefcita_real_recetas_v3') || '[]').some(r => r.nombre === 'Receta incompleta ficticia' && r.items.length === 2 && r.items.some(i => i.cantidad === 0.25))", timeout=15000)
+    print('Receta incompleta conservada y completada después', flush=True)
+
+    # Entregar no altera el abono; se puede cobrar después desde la lista.
+    a.get_by_role('button', name='Pedido', exact=True).click()
+    a.get_by_placeholder('Ej: Camila, cumpleaños de Sofi').fill('Cliente ficticia')
+    dinero = a.locator('#form-pedido input[inputmode="numeric"]')
+    dinero.nth(0).fill('10.000')
+    dinero.nth(1).fill('3.000')
+    a.get_by_role('button', name='Anotar pedido').click()
+    a.get_by_role('button', name=re.compile(r'Pedidos')).last.click()
+    a.get_by_role('button', name='Empezar a preparar').click()
+    a.get_by_role('button', name='Ya está listo').click()
+    a.get_by_role('button', name='Marcar entregado').click()
+    a.wait_for_function("JSON.parse(localStorage.getItem('chefcita_real_pedidos_v3') || '[]').some(p => p.cliente_nombre === 'Cliente ficticia' && p.estado === 'entregado' && p.seña_pagada === 3000 && p.precio_venta_total === 10000)", timeout=15000)
+    a.get_by_role('tab', name='Por cobrar').click()
+    a.get_by_text('Falta cobrar $7.000').wait_for()
+    a.get_by_role('button', name='Registrar pago completo').click()
+    a.wait_for_function("JSON.parse(localStorage.getItem('chefcita_real_pedidos_v3') || '[]').some(p => p.cliente_nombre === 'Cliente ficticia' && p.estado === 'entregado' && p.seña_pagada === 10000)", timeout=15000)
+    a.wait_for_function("!localStorage.getItem('chefcita_pendientes_datos_v1') || Object.keys(JSON.parse(localStorage.getItem('chefcita_pendientes_datos_v1'))).length === 0", timeout=60000)
+    b.reload(wait_until='domcontentloaded')
+    b.wait_for_function("JSON.parse(localStorage.getItem('chefcita_real_pedidos_v3') || '[]').some(p => p.cliente_nombre === 'Cliente ficticia' && p.estado === 'entregado' && p.seña_pagada === 10000)", timeout=60000)
+    print('Entrega y pago registrados por separado', flush=True)
     browser.close()

@@ -47,6 +47,8 @@ const espera = () => new Promise((resolve) => setImmediate(resolve));
   assert.equal(db.hayCambiosPendientes(), false);
   const despuesDeBorrarEnOtroDispositivo = await db.cargarDatosChefcita();
   assert.deepEqual(despuesDeBorrarEnOtroDispositivo.insumos, [], 'Una colección vacía confirmada no revive la copia antigua');
+  await db.guardarRecetaCompletaDB({ nombre: 'Torta ficticia', categoria: '', descripcion: '', rendimiento_cantidad: 1, rendimiento_unidad: 'unidad', unidades_por_pack: 1, nombre_pack: 'Unidad', porcentaje_gastos_extras: 0, costo_mano_obra_lote: 0, margen_objetivo_porcentaje: 60, precio_venta_unidad: 0, precio_venta_pack: 0, precio_venta_lote: 0, tiempo_preparacion_min: 30, tiempo_horneado_min: 0, temperatura_horno_c: 0, metodo_coccion: '', notas_chefcita: '', color_tag: '', favorita: false }, [{ insumo_id: 'harina', seccion: 'masa', cantidad: 0, unidad: 'g', nota: '', orden: 1 }], []);
+  assert.equal(db.leerCacheLocal().recetas[0].items[0].cantidad, 0, 'Una cantidad pendiente no se convierte en uno');
   db.guardarListaComprasLocal({ manuales: [{ id: 'uno', nombre: 'Caja', cantidad: '', hecho: false }], marcados: {} });
   assert.equal(transacciones.length, 1, 'La lista debe combinar sus cambios con la nube mediante una transacción');
   console.log('Sincronización por registro: OK');

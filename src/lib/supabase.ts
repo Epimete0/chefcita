@@ -995,7 +995,7 @@ export async function guardarRecetaCompletaDB(
     insumo_id: it.insumo_id,
     ...(it.receta_id_componente ? { receta_id_componente: it.receta_id_componente } : {}),
     seccion: it.seccion,
-    cantidad: Number(it.cantidad) || 1,
+    cantidad: Math.max(0, Number(it.cantidad) || 0),
     unidad: it.unidad,
     nota: it.nota?.trim() || '',
     orden: idx + 1,
@@ -1102,6 +1102,7 @@ export async function guardarPedidoDB(
     costo_total_estimado: Number(pedido.costo_total_estimado) || 0,
     precio_venta_total: Number(pedido.precio_venta_total) || 0,
     ganancia_neta: Number(pedido.ganancia_neta) || 0,
+    costo_incompleto: Boolean(pedido.costo_incompleto),
     seña_pagada: Number(pedido.seña_pagada) || 0,
     notas: pedido.notas?.trim() || '',
   };

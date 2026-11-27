@@ -98,7 +98,7 @@ export default function ChefcitaApp() {
   const [compras, setCompras] = useState<Compra[]>([]);
 
   const [productoAbiertoId, setProductoAbiertoId] = useState<string | null>(null);
-  const [pestanaPedidos, setPestanaPedidos] = useState<'pendientes' | 'compras' | 'entregados'>(
+  const [pestanaPedidos, setPestanaPedidos] = useState<'pendientes' | 'compras' | 'entregados' | 'cobros'>(
     'pendientes'
   );
   const [filtroProductos, setFiltroProductos] = useState<'todos' | 'revisar'>('todos');
@@ -300,13 +300,18 @@ export default function ChefcitaApp() {
 
   const cambiarEstadoPedido = async (pedido: Pedido, estado: EstadoPedido) => {
     if (estado === 'entregado') {
-      // Al entregar se da por pagado completo
-      await guardarPedidoDB({ ...pedido, estado, seña_pagada: pedido.precio_venta_total });
+      await guardarPedidoDB({ ...pedido, estado });
       avisar(`Entregado a ${pedido.cliente_nombre}.`);
     } else {
       await cambiarEstadoPedidoDB(pedido.id, estado);
     }
     refrescarDesdeCache();
+  };
+
+  const marcarPedidoPagado = async (pedido: Pedido) => {
+    await guardarPedidoDB({ ...pedido, seña_pagada: pedido.precio_venta_total });
+    refrescarDesdeCache();
+    avisar(`Pago de ${pedido.cliente_nombre} registrado.`);
   };
 
   const eliminarPedido = async (id: string) => {
@@ -537,6 +542,7 @@ export default function ChefcitaApp() {
                 recetas={recetas}
                 pedidos={pedidos}
                 ventas={ventas}
+                compras={compras}
                 resumenes={resumenes}
                 insumosMap={insumosMap}
                 onNuevoInsumo={() => setFormInsumo({ tipo: 'ingrediente' })}
@@ -545,6 +551,8 @@ export default function ChefcitaApp() {
                 onNuevaVenta={(fecha, recetaId) => setFormVentasLote({ fecha, recetaId })}
                 onVerVentas={() => irA('ventas')}
                 onVerPedidos={() => irA('pedidos')}
+                onVerCobros={() => { irA('pedidos'); setPestanaPedidos('cobros'); }}
+                onVerGastos={() => irA('compras')}
                 onVerEntregados={() => {
                   irA('pedidos');
                   setPestanaPedidos('entregados');
@@ -561,6 +569,7 @@ export default function ChefcitaApp() {
                 onEditarPedido={(pedido) => setFormPedido({ pedido })}
                 onEditarVenta={(venta) => setFormVentaEditar(venta)}
                 onCambiarEstadoPedido={cambiarEstadoPedido}
+                onMarcarPagado={marcarPedidoPagado}
               />
             )}
 
@@ -583,6 +592,7 @@ export default function ChefcitaApp() {
                 onNuevo={() => nuevoPedido()}
                 onEditar={(pedido) => setFormPedido({ pedido })}
                 onCambiarEstado={cambiarEstadoPedido}
+                onMarcarPagado={marcarPedidoPagado}
                 onCrearProducto={() => setFormReceta({})}
                 onAnotarCompra={anotarCompraDesdeLista}
               />

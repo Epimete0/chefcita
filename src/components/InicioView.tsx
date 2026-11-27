@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import { EstadoPedido, Insumo, Pedido, Receta, ResumenCostosReceta, Venta } from '@/lib/types';
 import {
   calcularListaCompras,
+  totalPorCobrar,
   formatearCantidad,
   formatearMoneda,
   hoyISO,
@@ -37,6 +38,7 @@ const FORMATO_MES = new Intl.DateTimeFormat('es-CL', { month: 'long' });
 
 interface InicioViewProps {
   insumos: Insumo[];
+  compras: import('@/lib/types').Compra[];
   recetas: Receta[];
   pedidos: Pedido[];
   ventas: Venta[];
@@ -48,6 +50,8 @@ interface InicioViewProps {
   onNuevaVenta: (fecha?: string, recetaId?: string) => void;
   onVerVentas: () => void;
   onVerPedidos: () => void;
+  onVerCobros: () => void;
+  onVerGastos: () => void;
   onVerEntregados?: () => void;
   onVerCompras: () => void;
   onVerProductosRevisar?: () => void;
@@ -55,6 +59,7 @@ interface InicioViewProps {
   onEditarPedido: (pedido: Pedido) => void;
   onEditarVenta: (venta: Venta) => void;
   onCambiarEstadoPedido: (pedido: Pedido, estado: EstadoPedido) => void;
+  onMarcarPagado: (pedido: Pedido) => void;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -202,18 +207,22 @@ export default function InicioView(props: InicioViewProps) {
     recetas,
     pedidos,
     ventas,
+    compras,
     resumenes,
     insumosMap,
     onNuevoPedido,
     onNuevaVenta,
     onVerVentas,
     onVerPedidos,
+    onVerCobros,
+    onVerGastos,
     onVerCompras,
     onVerProductosRevisar,
     onAbrirProducto,
     onEditarPedido,
     onEditarVenta,
     onCambiarEstadoPedido,
+    onMarcarPagado,
   } = props;
 
   const hoyIso = hoyISO();
@@ -245,10 +254,9 @@ export default function InicioView(props: InicioViewProps) {
     [pedidos, mesActual]
   );
 
-  const porCobrar = pendientes.reduce(
-    (s, p) => s + Math.max(0, p.precio_venta_total - p.seña_pagada),
-    0
-  );
+  const porCobrar = totalPorCobrar(pedidos);
+  const pedidosPorCobrar = pedidos.filter((p) => (Number(p.precio_venta_total) || 0) > (Number(p.seña_pagada) || 0)).length;
+  const gastadoMes = compras.filter((c) => c.fecha.startsWith(mesActual)).reduce((total, compra) => total + compra.total, 0);
   const vendidoPedidosMes = entregadosMes.reduce((s, p) => s + p.precio_venta_total, 0);
   const vendidoMesTotal = resumenVentasMes.totalVendido + vendidoPedidosMes;
   const gananciaMes =
@@ -452,14 +460,15 @@ export default function InicioView(props: InicioViewProps) {
                 <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-ok-soft text-ok ring-1 ring-inset ring-ok/15">
                   <TrendUp size={16} weight="duotone" />
                 </span>
-                <span className="truncate">Ganancia de {FORMATO_MES.format(new Date())}</span>
+                <span className="truncate">Ganancia estimada de {FORMATO_MES.format(new Date())}</span>
               </dt>
               <dd className="num font-display mt-2 text-2xl font-bold text-ok sm:text-[1.75rem]">
                 {formatearMoneda(gananciaMes)}
               </dd>
-              {resumenVentasMes.tieneCostoIncompleto && (
+              {(resumenVentasMes.tieneCostoIncompleto || entregadosMes.some((p) => p.costo_incompleto)) && (
                 <div className="mt-0.5 text-xs text-ink-soft">Solo de productos con costo listo</div>
               )}
+              <div className="mt-0.5 text-xs text-ink-soft">Ventas menos costos estimados; no es dinero disponible.</div>
             </div>
             <CaretRight
               size={18}
@@ -499,7 +508,7 @@ export default function InicioView(props: InicioViewProps) {
 
           <button
             type="button"
-            onClick={onVerPedidos}
+            onClick={onVerCobros}
             className="card card-interactive group flex w-full cursor-pointer items-center justify-between gap-3 border-lila/45 bg-lila-soft/65 p-4 text-left sm:p-5"
           >
             <div className="min-w-0">
@@ -512,9 +521,9 @@ export default function InicioView(props: InicioViewProps) {
               <dd className="num font-display mt-2 text-xl font-bold sm:text-[1.625rem]">
                 {formatearMoneda(porCobrar)}
               </dd>
-              {pendientes.length > 0 && (
+              {pedidosPorCobrar > 0 && (
                 <div className="mt-0.5 truncate text-xs text-ink-soft">
-                  De {pendientes.length} {pendientes.length === 1 ? 'pedido activo' : 'pedidos activos'}
+                  De {pedidosPorCobrar} {pedidosPorCobrar === 1 ? 'pedido' : 'pedidos'}
                 </div>
               )}
             </div>
@@ -523,6 +532,9 @@ export default function InicioView(props: InicioViewProps) {
               weight="bold"
               className="shrink-0 text-ink-soft transition-transform duration-150 group-hover:translate-x-0.5"
             />
+          </button>
+          <button type="button" onClick={onVerGastos} className="card card-interactive group flex w-full items-center justify-between gap-3 p-4 text-left sm:p-5">
+            <div><dt className="text-sm font-medium text-ink-soft">Compras del mes</dt><dd className="num mt-2 text-xl font-bold">{formatearMoneda(gastadoMes)}</dd></div><CaretRight size={18} />
           </button>
         </dl>
       </div>
@@ -567,6 +579,7 @@ export default function InicioView(props: InicioViewProps) {
                   key={p.id}
                   pedido={p}
                   onCambiarEstado={onCambiarEstadoPedido}
+                  onMarcarPagado={onMarcarPagado}
                   onEditar={onEditarPedido}
                 />
               ))}

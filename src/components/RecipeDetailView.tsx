@@ -484,10 +484,12 @@ export default function RecipeDetailView({
                               <div className="min-w-0">
                                 {componente ? <button type="button" className="font-semibold text-berry underline" onClick={() => onAbrirReceta(componente.id)}>{componente.nombre}</button> : <span className={d.insumo ? '' : 'text-bad'}>{d.insumo?.nombre || 'Ingrediente eliminado'}</span>}
                                 <span className="num ml-2 text-sm text-ink-soft">
-                                  {formatearCantidad(d.cantidadEscalada, d.item.unidad)}
+                                  {Number(d.item.cantidad) > 0 ? formatearCantidad(d.cantidadEscalada, d.item.unidad) : 'Falta cantidad'}
                                 </span>
                               </div>
-                              {sinPrecioItem ? (
+                              {Number(d.item.cantidad) <= 0 ? (
+                                <span className="shrink-0 text-sm font-semibold text-warn">Por completar</span>
+                              ) : sinPrecioItem ? (
                                 <span className="shrink-0 text-sm font-semibold text-warn">
                                   Falta precio
                                 </span>

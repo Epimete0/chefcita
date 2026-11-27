@@ -87,6 +87,7 @@ export interface Pedido {
   costo_total_estimado: number;
   precio_venta_total: number;
   ganancia_neta: number;
+  costo_incompleto?: boolean;
   seña_pagada: number;
   notas: string;
   created_at?: string;

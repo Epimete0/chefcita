@@ -245,7 +245,7 @@ export function InsumoFormSheet({
           <div className="space-y-5 border-t border-line p-4">
             <Campo
               etiqueta={`¿Cuánto te queda en casa? (${NOMBRE_UNIDAD[unidad]})`}
-              ayuda="Así tu lista de compras te dice solo lo que falta."
+              ayuda="Las compras suman a esta cantidad. Al cocinar o vender, actualízala aquí manualmente."
             >
               <input
                 type="text"

@@ -580,6 +580,7 @@ export function RegistrarVentasSheet({
   const [referencia, setReferencia] = useState('');
   const [notas, setNotas] = useState('');
   const [busqueda, setBusqueda] = useState('');
+  const [mostrarSelector, setMostrarSelector] = useState(!recetaInicialId);
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
@@ -722,7 +723,8 @@ export function RegistrarVentasSheet({
         <SelectorFecha fecha={fecha} onChange={setFecha} />
 
         {/* Selector rápido de productos */}
-        <section>
+        {!mostrarSelector && <button type="button" className="btn btn-secondary w-full" onClick={() => setMostrarSelector(true)}>Agregar otro producto</button>}
+        {mostrarSelector && <section>
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="label mb-0">Toca para agregar lo que vendiste</span>
             <button
@@ -774,7 +776,7 @@ export function RegistrarVentasSheet({
               );
             })}
           </div>
-        </section>
+        </section>}
         {onGuardarPrecio && evaluadas.some((e, i) => e.receta && e.precioUnitario > 0 && !(lineas[i].modoPresentacion === 'pack' ? e.receta.precio_venta_pack : e.receta.precio_venta_unidad)) && (
           <label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={recordarPrecio} onChange={(e) => setRecordarPrecio(e.target.checked)} /> Guardar estos precios para próximas ventas</label>
         )}
