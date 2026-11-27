@@ -1104,6 +1104,7 @@ export async function guardarPedidoDB(
     ganancia_neta: Number(pedido.ganancia_neta) || 0,
     costo_incompleto: Boolean(pedido.costo_incompleto),
     seña_pagada: Number(pedido.seña_pagada) || 0,
+    historial_abonos: Array.isArray(pedido.historial_abonos) ? pedido.historial_abonos : [],
     notas: pedido.notas?.trim() || '',
   };
 

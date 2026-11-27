@@ -1,7 +1,7 @@
 'use client';
 
 import { normalizarDecimal } from '@/lib/decimal';
-import { sumarAbono } from '@/lib/uso-diario';
+import { actualizarHistorialAbonos, saldoSinDetalle, sumarAbono } from '@/lib/uso-diario';
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { actualizarListaComprasLocal } from '@/lib/supabase';
@@ -76,18 +76,21 @@ export function TarjetaPedido({
 }: {
   pedido: Pedido;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido, monto: number) => Promise<void>;
+  onMarcarPagado: (pedido: Pedido, monto: number, fecha: string) => Promise<void>;
   onEditar: (pedido: Pedido) => void;
 }) {
   const [copiado, setCopiado] = useState(false);
   const [mostrarAbono, setMostrarAbono] = useState(false);
   const [montoAbono, setMontoAbono] = useState('');
+  const [fechaAbono, setFechaAbono] = useState(hoyISO());
   const [errorAbono, setErrorAbono] = useState('');
   const [guardandoAbono, setGuardandoAbono] = useState(false);
   const fecha = describirFecha(pedido.fecha_entrega);
   const entregado = pedido.estado === 'entregado';
   const faltaCobrar = Math.max(0, (Number(pedido.precio_venta_total) || 0) - (Number(pedido.seña_pagada) || 0));
   const siguiente = SIGUIENTE[pedido.estado];
+  const historial = Array.isArray(pedido.historial_abonos) ? pedido.historial_abonos : [];
+  const anteriorSinDetalle = saldoSinDetalle(Number(pedido.seña_pagada) || 0, historial);
 
   const copiarPedido = async () => {
     const lineas = [
@@ -215,22 +218,35 @@ export function TarjetaPedido({
             </button>
           )}
         </div>
-        {faltaCobrar > 0 && <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => { setMontoAbono(''); setErrorAbono(''); setMostrarAbono(true); }}>Registrar abono o pago</button>}
+        {(historial.length > 0 || anteriorSinDetalle !== 0) && (
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-semibold text-berry">Ver historial de abonos</summary>
+            <ul className="mt-2 space-y-1 text-ink-soft">
+              {anteriorSinDetalle !== 0 && <li>Saldo anterior sin detalle de fechas: {formatearMoneda(anteriorSinDetalle)}</li>}
+              {historial.map((movimiento) => <li key={movimiento.id}>
+                {movimiento.fecha.split('-').reverse().join('/')} · {movimiento.tipo === 'ajuste' ? 'Ajuste del total' : 'Abono'}: {formatearMoneda(movimiento.monto)}
+              </li>)}
+            </ul>
+          </details>
+        )}
+        {faltaCobrar > 0 && <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => { setMontoAbono(''); setFechaAbono(hoyISO()); setErrorAbono(''); setMostrarAbono(true); }}>Registrar abono o pago</button>}
       </div>
     </article>
     {mostrarAbono && <Sheet titulo="Registrar abono" subtitulo={`Saldo pendiente: ${formatearMoneda(faltaCobrar)}`} onClose={() => { if (!guardandoAbono) setMostrarAbono(false); }} ancho="sm" pie={<div className="flex gap-3"><button type="button" className="btn btn-secondary flex-1" disabled={guardandoAbono} onClick={() => setMostrarAbono(false)}>Cancelar</button><button type="button" className="btn btn-primary flex-1" disabled={guardandoAbono} onClick={async () => {
       try {
         const monto = Number(montoAbono);
+        if (!fechaAbono) throw new Error('Indica la fecha del pago.');
         sumarAbono(Number(pedido.precio_venta_total) || 0, Number(pedido.seña_pagada) || 0, monto);
         setGuardandoAbono(true);
         setErrorAbono('');
-        await onMarcarPagado(pedido, monto);
+        await onMarcarPagado(pedido, monto, fechaAbono);
         setMostrarAbono(false);
       } catch (error) { setErrorAbono(error instanceof Error ? error.message : 'No se pudo guardar el abono.'); }
       finally { setGuardandoAbono(false); }
     }}>{guardandoAbono ? 'Guardando…' : 'Guardar abono'}</button></div>}>
       <Campo etiqueta="Monto recibido" error={errorAbono}><CampoDinero value={montoAbono} onChange={setMontoAbono} placeholder="0" autoFocus /></Campo>
       <button type="button" className="btn btn-secondary btn-sm mt-3" onClick={() => setMontoAbono(String(faltaCobrar))}>Usar saldo completo</button>
+      <div className="mt-4"><Campo etiqueta="Fecha del pago"><input type="date" className="input" value={fechaAbono} onChange={(e) => setFechaAbono(e.target.value)} /></Campo></div>
     </Sheet>}
     </>
   );
@@ -281,11 +297,12 @@ export function PedidoFormSheet({
     pedidoInicial && pedidoInicial.seña_pagada > 0 ? String(pedidoInicial.seña_pagada) : ''
   );
   const [notas, setNotas] = useState(pedidoInicial?.notas || '');
+  const [fechaAbonoInicial, setFechaAbonoInicial] = useState(hoyISO());
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
-  const cerrarConAviso = useConfirmarSalida(onClose, [cliente, recetaId, unidades, fecha, precio, abono, notas]);
+  const cerrarConAviso = useConfirmarSalida(onClose, [cliente, recetaId, unidades, fecha, precio, abono, notas, fechaAbonoInicial]);
 
   const receta = recetas.find((r) => r.id === recetaId) || recetaDePartida;
   const unidadesNum = Number(unidades) || 0;
@@ -340,6 +357,11 @@ export function PedidoFormSheet({
         ganancia_neta: ganancia,
         costo_incompleto: Boolean(resumen?.costoIncompleto),
         seña_pagada: Number(abono) || 0,
+        historial_abonos: actualizarHistorialAbonos(
+          pedidoInicial?.historial_abonos, Number(pedidoInicial?.seña_pagada) || 0,
+          Number(abono) || 0, pedidoInicial ? hoyISO() : fechaAbonoInicial,
+          crypto.randomUUID(), pedidoInicial ? 'ajuste' : 'abono'
+        ),
         notas,
       });
       onClose();
@@ -537,12 +559,15 @@ export function PedidoFormSheet({
                 ? precioFinal - Number(abono) > 0
                   ? `Faltará cobrar ${formatearMoneda(precioFinal - Number(abono))}.`
                   : 'Queda pagado completo.'
-                : 'Déjalo vacío si aún no paga nada.'
+                : pedidoInicial ? 'Si corriges este total, quedará registrado como ajuste.' : 'Déjalo vacío si aún no paga nada.'
             }
           >
             <CampoDinero value={abono} onChange={setAbono} placeholder="0" />
           </Campo>
         </div>
+
+        {pedidoInicial && <p className="text-sm text-ink-soft">Si corriges el total abonado, se registrará un ajuste con la fecha de hoy. Para anotar un nuevo pago, usa «Registrar abono o pago».</p>}
+        {!pedidoInicial && Number(abono) > 0 && <Campo etiqueta="Fecha del primer abono"><input type="date" className="input" required value={fechaAbonoInicial} onChange={(e) => setFechaAbonoInicial(e.target.value)} /></Campo>}
 
         <Campo etiqueta="Notas (opcional)">
           <input
@@ -899,7 +924,7 @@ export default function PedidosView({
   onNuevo: () => void;
   onEditar: (pedido: Pedido) => void;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
-  onMarcarPagado: (pedido: Pedido, monto: number) => Promise<void>;
+  onMarcarPagado: (pedido: Pedido, monto: number, fecha: string) => Promise<void>;
   onCrearProducto: () => void;
   onAnotarCompra?: (items: ItemCompra[], nombresNuevos: string[]) => void;
 }) {

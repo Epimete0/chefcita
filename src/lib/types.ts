@@ -75,6 +75,13 @@ export interface Receta {
   updated_at?: string;
 }
 
+export interface MovimientoAbono {
+  id: string;
+  fecha: string;
+  monto: number;
+  tipo: 'abono' | 'ajuste';
+}
+
 export interface Pedido {
   id: string;
   cliente_nombre: string;
@@ -89,6 +96,7 @@ export interface Pedido {
   ganancia_neta: number;
   costo_incompleto?: boolean;
   seña_pagada: number;
+  historial_abonos?: MovimientoAbono[];
   notas: string;
   created_at?: string;
 }
