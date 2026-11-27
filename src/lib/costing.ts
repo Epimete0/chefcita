@@ -124,8 +124,12 @@ export function precioParaMargen(costo: number, margenPorcentaje: number): numbe
 export function calcularCostosReceta(
   receta: Receta,
   insumosMap: Map<string, Insumo>,
-  factorEscala: number = 1
+  factorEscala: number = 1,
+  recetasMap: Map<string, Receta> = new Map(),
+  visitadas: Set<string> = new Set()
 ): ResumenCostosReceta {
+  const camino = new Set(visitadas);
+  camino.add(receta.id);
   const escala = factorEscala > 0 ? factorEscala : 1;
   const rendimientoBase = Number(receta.rendimiento_cantidad) || 1;
   const rendimientoEscalado = rendimientoBase * escala;
@@ -143,11 +147,18 @@ export function calcularCostosReceta(
 
   for (const item of receta.items || []) {
     const insumo = insumosMap.get(item.insumo_id) || item.insumo;
-    if (!insumo || (Number(insumo.precio_compra) || 0) <= 0) {
+    const componente = item.receta_id_componente ? recetasMap.get(item.receta_id_componente) : undefined;
+    const invalido = Boolean(item.receta_id_componente && (!componente || camino.has(item.receta_id_componente) || camino.size >= 20));
+    const resumenComponente = componente && !invalido
+      ? calcularCostosReceta(componente, insumosMap, 1, recetasMap, camino)
+      : undefined;
+    if (item.receta_id_componente ? invalido || !resumenComponente || resumenComponente.costoIncompleto : !insumo || (Number(insumo.precio_compra) || 0) <= 0) {
       tieneInsumoSinPrecio = true;
     }
     const cantidadEscalada = (Number(item.cantidad) || 0) * escala;
-    const costoItem = calcularCostoItemReceta(item, insumo, escala);
+    const costoItem = item.receta_id_componente
+      ? (resumenComponente?.costoPorUnidad || 0) * cantidadEscalada
+      : calcularCostoItemReceta(item, insumo, escala);
 
     const desglose: DesgloseItemCosto = {
       item,
@@ -450,14 +461,22 @@ export function calcularListaCompras(
     (p) => p.estado === 'pendiente' || p.estado === 'en_preparacion'
   );
 
-  for (const ped of porCocinar) {
-    const rec = recetas.find((r) => r.id === ped.receta_id);
-    if (!rec) continue;
+  const recetasMap = new Map(recetas.map((receta) => [receta.id, receta]));
+  function agregarReceta(rec: Receta, factor: number, camino: Set<string>) {
+    if (camino.has(rec.id) || camino.size >= 20) return;
+    const siguiente = new Set(camino).add(rec.id);
     for (const item of rec.items) {
+      if (item.receta_id_componente) {
+        const componente = recetasMap.get(item.receta_id_componente);
+        if (componente && Number(componente.rendimiento_cantidad) > 0) {
+          agregarReceta(componente, factor * (Number(item.cantidad) || 0) / componente.rendimiento_cantidad, siguiente);
+        }
+        continue;
+      }
       const ins = insumosMap.get(item.insumo_id);
       if (!ins) continue;
       const { valor, base } = convertirAUnidadBase(
-        (Number(item.cantidad) || 0) * (Number(ped.cantidad_lotes) || 1),
+        (Number(item.cantidad) || 0) * factor,
         item.unidad
       );
       const actual = mapa.get(ins.id);
@@ -468,6 +487,10 @@ export function calcularListaCompras(
         mapa.set(ins.id, { insumo: ins, unidadBase: base, necesario: valor, enCasa, faltante: 0 });
       }
     }
+  }
+  for (const ped of porCocinar) {
+    const rec = recetasMap.get(ped.receta_id || '');
+    if (rec) agregarReceta(rec, Number(ped.cantidad_lotes) || 1, new Set());
   }
 
   return Array.from(mapa.values())
@@ -504,6 +527,7 @@ export interface ResultadoCalculoVenta {
 export function calcularMontosVenta({
   receta,
   insumosMap,
+  recetasMap,
   cantidad,
   modoPresentacion = 'pack',
   precioUnitarioManual,
@@ -511,6 +535,7 @@ export function calcularMontosVenta({
 }: {
   receta?: Receta;
   insumosMap: Map<string, Insumo>;
+  recetasMap?: Map<string, Receta>;
   cantidad: number;
   modoPresentacion?: 'pack' | 'unidad';
   precioUnitarioManual?: number;
@@ -535,7 +560,7 @@ export function calcularMontosVenta({
     };
   }
 
-  const res = calcularCostosReceta(receta, insumosMap, 1);
+  const res = calcularCostosReceta(receta, insumosMap, 1, recetasMap);
   const unidPack = Math.max(1, Number(receta.unidades_por_pack) || 1);
   const porUnidad = modoPresentacion === 'unidad' || unidPack <= 1;
 

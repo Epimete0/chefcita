@@ -279,7 +279,7 @@ export default function InicioView(props: InicioViewProps) {
 
   const productosRapidos = useMemo(
     () =>
-      [...recetas]
+      recetas.filter((r) => !r.es_base)
         .sort((a, b) => Number(b.favorita) - Number(a.favorita) || a.nombre.localeCompare(b.nombre))
         .slice(0, 4),
     [recetas]

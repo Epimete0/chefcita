@@ -1,5 +1,7 @@
 'use client';
 
+import { normalizarDecimal } from '@/lib/decimal';
+
 import React, { useMemo, useState } from 'react';
 import {
   Insumo,
@@ -12,6 +14,7 @@ import {
 } from '@/lib/types';
 import {
   calcularCostoItemReceta,
+  calcularCostosReceta,
   formatearMoneda,
   precioParaMargen,
   redondearPrecioComercial,
@@ -24,7 +27,9 @@ import { Plus, Trash, ArrowLeft, ArrowRight, Check } from '@phosphor-icons/react
 
 interface RecipeFormModalProps {
   recetaInicial?: Receta | null;
+  duplicando?: boolean;
   insumos: Insumo[];
+  recetas: Receta[];
   onClose: () => void;
   onCrearInsumoRapido: (insumo: Omit<Insumo, 'id'>) => Promise<Insumo>;
   onSave: (
@@ -37,6 +42,7 @@ interface RecipeFormModalProps {
 interface ItemForm {
   tempId: string;
   insumo_id: string;
+  receta_id_componente?: string;
   seccion: SeccionRecetaItem;
   cantidad: string;
   unidad: UnidadMedida;
@@ -110,6 +116,8 @@ function EditorItems({
   const [nuevoUnidad, setNuevoUnidad] = useState<UnidadMedida>(esEnvase ? 'u' : 'g');
   const [nuevoPrecio, setNuevoPrecio] = useState('');
   const [creandoGuardando, setCreandoGuardando] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
+  const [seleccionados, setSeleccionados] = useState<string[]>([]);
 
   const puedeCrear = nuevoNombre.trim() && Number(nuevoCantidad) > 0 && nuevoPrecio !== '';
 
@@ -173,7 +181,7 @@ function EditorItems({
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
                     min={0}
                     step="any"
@@ -181,7 +189,7 @@ function EditorItems({
                     autoFocus={it.cantidad === ''}
                     aria-label={`Cantidad de ${ins?.nombre || 'ingrediente'}`}
                     value={it.cantidad}
-                    onChange={(e) => onCambiar(it.tempId, { cantidad: e.target.value })}
+                    onChange={(e) => onCambiar(it.tempId, { cantidad: normalizarDecimal(e.target.value) })}
                     className="input num w-24 font-semibold sm:w-28"
                   />
                   {unidades.length > 1 ? (
@@ -231,13 +239,13 @@ function EditorItems({
           <Campo etiqueta="¿Cuánto trae el paquete?">
             <div className="flex gap-2">
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
                 min={0}
                 step="any"
                 placeholder={esEnvase ? '10' : '500'}
                 value={nuevoCantidad}
-                onChange={(e) => setNuevoCantidad(e.target.value)}
+                onChange={(e) => setNuevoCantidad(normalizarDecimal(e.target.value))}
                 className="input num w-24 shrink-0 font-semibold sm:w-28"
               />
               <select
@@ -306,6 +314,25 @@ function EditorItems({
           </button>
         </div>
       )}
+
+      {disponibles.length > 1 && !creando && (
+        <details className="mt-3 rounded-xl border border-line p-3">
+          <summary className="min-h-11 cursor-pointer font-semibold text-berry">Agregar varios a la vez</summary>
+          <input className="input mt-2" value={busqueda} onChange={(e) => setBusqueda(e.target.value)} placeholder="Buscar ingrediente" aria-label="Buscar para agregar varios" />
+          <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+            {disponibles.filter((i) => i.nombre.toLocaleLowerCase('es-CL').includes(busqueda.toLocaleLowerCase('es-CL'))).map((i) => (
+              <label key={i.id} className="flex min-h-11 items-center gap-3">
+                <input type="checkbox" checked={seleccionados.includes(i.id)} onChange={(e) => setSeleccionados((prev) => e.target.checked ? [...prev, i.id] : prev.filter((id) => id !== i.id))} />
+                {i.nombre}
+              </label>
+            ))}
+          </div>
+          <button type="button" className="btn btn-secondary mt-2" disabled={!seleccionados.length} onClick={() => {
+            for (const id of seleccionados) { const ins = insumosMap.get(id); if (ins) onAgregar(seccion, ins); }
+            setSeleccionados([]);
+          }}>Agregar seleccionados ({seleccionados.length})</button>
+        </details>
+      )}
     </section>
   );
 }
@@ -316,18 +343,21 @@ function EditorItems({
 
 export default function RecipeFormModal({
   recetaInicial,
+  duplicando = false,
   insumos,
+  recetas,
   onClose,
   onCrearInsumoRapido,
   onSave,
 }: RecipeFormModalProps) {
-  const editando = Boolean(recetaInicial);
+  const editando = Boolean(recetaInicial) && !duplicando;
   const [paso, setPaso] = useState(0);
   const [mostrarErrores, setMostrarErrores] = useState(false);
   const [guardando, setGuardando] = useState(false);
 
   // Paso 1: lo básico
-  const [nombre, setNombre] = useState(recetaInicial?.nombre || '');
+  const [nombre, setNombre] = useState(recetaInicial ? `${recetaInicial.nombre}${duplicando ? ' (copia)' : ''}` : '');
+  const [esBase, setEsBase] = useState(Boolean(recetaInicial?.es_base));
   const [rendCantidad, setRendCantidad] = useState(
     recetaInicial ? String(recetaInicial.rendimiento_cantidad) : ''
   );
@@ -349,6 +379,7 @@ export default function RecipeFormModal({
     (recetaInicial?.items || []).map((it) => ({
       tempId: it.id || crypto.randomUUID(),
       insumo_id: it.insumo_id,
+      receta_id_componente: it.receta_id_componente,
       seccion: it.seccion,
       cantidad: String(it.cantidad),
       unidad: it.unidad,
@@ -391,8 +422,16 @@ export default function RecipeFormModal({
     () => new Map<string, Insumo>(insumos.map((i) => [i.id, i])),
     [insumos]
   );
+  const recetasMap = useMemo(() => new Map(recetas.map((r) => [r.id, r])), [recetas]);
+  const contieneReceta = (id: string, objetivo: string, vistos = new Set<string>()): boolean => {
+    if (id === objetivo) return true;
+    if (vistos.has(id)) return false;
+    vistos.add(id);
+    return (recetasMap.get(id)?.items || []).some((item) => item.receta_id_componente && contieneReceta(item.receta_id_componente, objetivo, vistos));
+  };
+  const disponiblesBase = recetas.filter((r) => !recetaInicial || !contieneReceta(r.id, recetaInicial.id));
 
-  const rend = Math.max(1, Number(rendCantidad) || 1);
+  const rend = Number(rendCantidad) > 0 ? Number(rendCantidad) : 1;
   const unidPack = modoVenta === 'pack' ? Math.max(1, Number(unidadesPack) || 1) : 1;
   const unidadSingular = singular(rendUnidad);
   const nombreVenta =
@@ -404,10 +443,12 @@ export default function RecipeFormModal({
     let tieneSinPrecio = false;
     for (const it of items) {
       const ins = insumosMap.get(it.insumo_id);
-      if (Number(it.cantidad) > 0 && (!ins || (Number(ins.precio_compra) || 0) <= 0)) {
+      const base = it.receta_id_componente ? recetasMap.get(it.receta_id_componente) : undefined;
+      const resumenBase = base ? calcularCostosReceta(base, insumosMap, 1, recetasMap) : undefined;
+      if (Number(it.cantidad) > 0 && (it.receta_id_componente ? !resumenBase || resumenBase.costoIncompleto : !ins || (Number(ins.precio_compra) || 0) <= 0)) {
         tieneSinPrecio = true;
       }
-      const costo = costoDeItem(it, ins);
+      const costo = it.receta_id_componente ? (resumenBase?.costoPorUnidad || 0) * (Number(it.cantidad) || 0) : costoDeItem(it, ins);
       if (it.seccion === 'empaque') envase += costo;
       else ingredientes += costo;
     }
@@ -425,7 +466,7 @@ export default function RecipeFormModal({
       porVenta: porUnidad * unidPack,
       tieneSinPrecio,
     };
-  }, [items, insumosMap, extras, costoManoObra, rend, unidPack]);
+  }, [items, insumosMap, recetasMap, extras, costoManoObra, rend, unidPack]);
 
   const esCostoIncompleto = marcadoIncompleto || costos.total <= 0 || costos.tieneSinPrecio;
 
@@ -490,7 +531,7 @@ export default function RecipeFormModal({
             : 0;
       await onSave(
         {
-          id: recetaInicial?.id,
+          id: editando ? recetaInicial?.id : undefined,
           nombre,
           categoria: recetaInicial?.categoria || 'Dulces',
           descripcion: recetaInicial?.descripcion || '',
@@ -517,11 +558,13 @@ export default function RecipeFormModal({
           color_tag: recetaInicial?.color_tag || 'rose',
           favorita: recetaInicial?.favorita ?? true,
           costo_incompleto: marcadoIncompleto || costos.tieneSinPrecio,
+          es_base: esBase,
         },
         items
-          .filter((it) => Number(it.cantidad) > 0 && insumosMap.has(it.insumo_id))
+          .filter((it) => Number(it.cantidad) > 0 && (it.receta_id_componente || insumosMap.has(it.insumo_id)))
           .map((it, idx) => ({
             insumo_id: it.insumo_id,
+            ...(it.receta_id_componente ? { receta_id_componente: it.receta_id_componente } : {}),
             seccion: it.seccion,
             cantidad: Number(it.cantidad),
             unidad: it.unidad,
@@ -657,6 +700,11 @@ export default function RecipeFormModal({
             />
           </Campo>
 
+          <label className="flex min-h-11 items-center gap-3 text-sm font-semibold">
+            <input type="checkbox" checked={esBase} onChange={(e) => setEsBase(e.target.checked)} />
+            Es una preparación base para usar en otros productos
+          </label>
+
           <Campo
             etiqueta="¿Cuántos salen cada vez que lo preparas?"
             ayuda="Con una receta completa. Ej: 12 brownies, 20 galletas, 1 torta."
@@ -664,12 +712,12 @@ export default function RecipeFormModal({
           >
             <div className="flex gap-2">
               <input
-                type="number"
-                inputMode="numeric"
+                type="text"
+                inputMode="decimal"
                 min={1}
                 placeholder="12"
                 value={rendCantidad}
-                onChange={(e) => setRendCantidad(e.target.value)}
+                onChange={(e) => setRendCantidad(normalizarDecimal(e.target.value))}
                 className={`input num w-28 font-semibold ${
                   mostrarErrores && errores.rend ? 'input-error' : ''
                 }`}
@@ -759,9 +807,9 @@ export default function RecipeFormModal({
           </p>
           <EditorItems
             seccion="masa"
-            titulo="Masa o base"
-            ayuda="Harinas, endulzante, huevos, mantequilla, cacao…"
-            items={itemsDe('masa')}
+            titulo="Ingredientes"
+            ayuda="Todo lo que lleva la receta, incluidos rellenos y coberturas."
+            items={items.filter((it) => it.seccion !== 'empaque' && !it.receta_id_componente)}
             insumos={insumos}
             insumosMap={insumosMap}
             onAgregar={agregarItem}
@@ -769,18 +817,23 @@ export default function RecipeFormModal({
             onQuitar={quitarItem}
             onCrearInsumo={onCrearInsumoRapido}
           />
-          <EditorItems
-            seccion="relleno_cobertura"
-            titulo="Relleno, cobertura y decoración"
-            ayuda="Si no lleva, deja esta parte vacía."
-            items={itemsDe('relleno_cobertura')}
-            insumos={insumos}
-            insumosMap={insumosMap}
-            onAgregar={agregarItem}
-            onCambiar={cambiarItem}
-            onQuitar={quitarItem}
-            onCrearInsumo={onCrearInsumoRapido}
-          />
+          <section>
+            <h3 className="text-base font-bold">Preparaciones que ya hiciste</h3>
+            <p className="mt-1 text-sm text-ink-soft">Agrega, por ejemplo, un bizcocho que preparas por separado.</p>
+            {items.filter((it) => it.receta_id_componente).map((it) => {
+              const base = recetasMap.get(it.receta_id_componente!);
+              return <div key={it.tempId} className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-line p-3">
+                <span className="flex-1 font-semibold">{base?.nombre || 'Preparación no encontrada'}</span>
+                <input className="input num w-24" type="text" inputMode="decimal" aria-label={`Cantidad de ${base?.nombre || 'preparación'}`} value={it.cantidad} onChange={(e) => cambiarItem(it.tempId, { cantidad: normalizarDecimal(e.target.value) })} />
+                <span className="text-sm">{base?.rendimiento_unidad || 'unidades'}</span>
+                <button type="button" className="flex h-11 w-11 items-center justify-center" aria-label={`Quitar ${base?.nombre || 'preparación'}`} onClick={() => quitarItem(it.tempId)}><Trash size={18} /></button>
+              </div>;
+            })}
+            {disponiblesBase.length > 0 && <select className="input mt-3" value="" aria-label="Agregar preparación" onChange={(e) => {
+              const base = recetasMap.get(e.target.value);
+              if (base) setItems((prev) => [...prev, { tempId: crypto.randomUUID(), insumo_id: '', receta_id_componente: base.id, seccion: 'masa', cantidad: '1', unidad: 'u', nota: '' }]);
+            }}><option value="">+ Agregar una preparación</option>{disponiblesBase.map((base) => <option key={base.id} value={base.id}>{base.nombre}</option>)}</select>}
+          </section>
         </div>
       )}
 

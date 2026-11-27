@@ -1,5 +1,7 @@
 'use client';
 
+import { normalizarDecimal } from '@/lib/decimal';
+
 import React, { useMemo, useState } from 'react';
 import { Insumo, Pedido, Receta, Venta } from '@/lib/types';
 import {
@@ -22,6 +24,8 @@ import {
   Segmentos,
   Sheet,
   Vacio,
+  AvisoFaltaCompletar,
+  mostrarPrimerError,
 } from './ui';
 import {
   CalendarBlank,
@@ -109,6 +113,7 @@ function evaluarDraft(
   const montos = calcularMontosVenta({
     receta,
     insumosMap,
+    recetasMap,
     cantidad,
     modoPresentacion: draft.modoPresentacion,
     precioUnitarioManual: precioManual,
@@ -427,7 +432,7 @@ function ItemVentaEditor({
             <Minus size={18} weight="bold" />
           </button>
           <input
-            type="number"
+            type="text"
             inputMode="decimal"
             min={0.1}
             step="any"
@@ -435,7 +440,7 @@ function ItemVentaEditor({
             value={draft.cantidad}
             onChange={(e) =>
               onChange({
-                cantidad: e.target.value,
+                cantidad: normalizarDecimal(e.target.value),
                 usaTotalManual: false,
                 totalManual: '',
               })
@@ -545,6 +550,7 @@ export function RegistrarVentasSheet({
   insumosMap,
   onClose,
   onGuardarLote,
+  onGuardarPrecio,
 }: {
   fechaInicial?: string;
   recetaInicialId?: string;
@@ -552,11 +558,12 @@ export function RegistrarVentasSheet({
   insumosMap: Map<string, Insumo>;
   onClose: () => void;
   onGuardarLote: (ventas: Array<Omit<Venta, 'id'>>) => Promise<void>;
+  onGuardarPrecio?: (receta: Receta, precio: number, modo: 'unidad' | 'pack') => Promise<void>;
 }) {
   const recetasMap = useMemo(() => new Map(recetas.map((r) => [r.id, r])), [recetas]);
   const recetasOrdenadas = useMemo(
     () =>
-      [...recetas].sort(
+      recetas.filter((r) => !r.es_base).sort(
         (a, b) => Number(b.favorita) - Number(a.favorita) || a.nombre.localeCompare(b.nombre)
       ),
     [recetas]
@@ -575,6 +582,8 @@ export function RegistrarVentasSheet({
   const [busqueda, setBusqueda] = useState('');
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [errorGuardar, setErrorGuardar] = useState('');
+  const [recordarPrecio, setRecordarPrecio] = useState(false);
 
   const recetasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
@@ -621,7 +630,11 @@ export function RegistrarVentasSheet({
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
     setIntento(true);
-    if (hayErrores) return;
+    if (hayErrores) {
+      mostrarPrimerError();
+      return;
+    }
+    setErrorGuardar('');
     setGuardando(true);
     try {
       const ventasParaGuardar = lineas.map((draft) =>
@@ -635,7 +648,18 @@ export function RegistrarVentasSheet({
         })
       );
       await onGuardarLote(ventasParaGuardar);
+      if (recordarPrecio && onGuardarPrecio) {
+        for (let i = 0; i < lineas.length; i++) {
+          const receta = evaluadas[i].receta;
+          const precio = evaluadas[i].precioUnitario;
+          if (receta && precio > 0 && !(lineas[i].modoPresentacion === 'pack' ? receta.precio_venta_pack : receta.precio_venta_unidad)) {
+            await onGuardarPrecio(receta, precio, lineas[i].modoPresentacion);
+          }
+        }
+      }
       onClose();
+    } catch {
+      setErrorGuardar('No se pudo guardar. Revisa tu conexión e intenta de nuevo.');
     } finally {
       setGuardando(false);
     }
@@ -650,6 +674,11 @@ export function RegistrarVentasSheet({
       onClose={onClose}
       pie={
         <div>
+          {intento && hayErrores ? (
+            <AvisoFaltaCompletar />
+          ) : errorGuardar ? (
+            <AvisoFaltaCompletar texto={errorGuardar} />
+          ) : null}
           {lineas.length > 0 && (
             <div className="num mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm">
               <span className="text-ink-soft">
@@ -746,11 +775,15 @@ export function RegistrarVentasSheet({
             })}
           </div>
         </section>
+        {onGuardarPrecio && evaluadas.some((e, i) => e.receta && e.precioUnitario > 0 && !(lineas[i].modoPresentacion === 'pack' ? e.receta.precio_venta_pack : e.receta.precio_venta_unidad)) && (
+          <label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={recordarPrecio} onChange={(e) => setRecordarPrecio(e.target.checked)} /> Guardar estos precios para próximas ventas</label>
+        )}
 
         {/* Lista de productos agregados */}
         <section className="space-y-3">
           {lineas.length === 0 ? (
             <div
+              data-error={intento ? 'true' : undefined}
               className={`rounded-2xl border border-dashed px-4 py-6 text-center text-sm ${
                 intento ? 'border-bad bg-bad-soft/40 text-bad' : 'border-line-strong text-ink-soft'
               }`}
@@ -832,6 +865,7 @@ export function EditarVentaSheet({
   const [notas, setNotas] = useState(venta.notas || '');
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
 
   const ev = evaluarDraft(draft, recetasMap, insumosMap);
@@ -840,7 +874,11 @@ export function EditarVentaSheet({
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
     setIntento(true);
-    if (hayErrores) return;
+    if (hayErrores) {
+      mostrarPrimerError();
+      return;
+    }
+    setErrorGuardar('');
     setGuardando(true);
     try {
       const payload = construirVentaDesdeDraft({
@@ -854,6 +892,8 @@ export function EditarVentaSheet({
       });
       await onGuardar({ ...payload, id: venta.id });
       onClose();
+    } catch {
+      setErrorGuardar('No se pudo guardar. Revisa tu conexión e intenta de nuevo.');
     } finally {
       setGuardando(false);
     }
@@ -879,6 +919,12 @@ export function EditarVentaSheet({
       subtitulo="Puedes corregir la fecha, la cantidad o el monto cobrado."
       onClose={onClose}
       pie={
+        <div>
+          {intento && hayErrores ? (
+            <AvisoFaltaCompletar />
+          ) : errorGuardar ? (
+            <AvisoFaltaCompletar texto={errorGuardar} />
+          ) : null}
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -899,6 +945,7 @@ export function EditarVentaSheet({
           >
             {guardando ? 'Guardando…' : 'Guardar cambios'}
           </button>
+        </div>
         </div>
       }
     >

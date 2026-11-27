@@ -1,5 +1,7 @@
 'use client';
 
+import { normalizarDecimal } from '@/lib/decimal';
+
 import React, { useMemo, useState } from 'react';
 import { Compra, CompraItem, Insumo, TipoInsumo, UnidadMedida } from '@/lib/types';
 import {
@@ -12,7 +14,17 @@ import {
   unidadesCompatibles,
   NOMBRE_UNIDAD,
 } from '@/lib/costing';
-import { Campo, CampoDinero, Confirmar, EncabezadoVista, Etiqueta, Sheet, Vacio } from './ui';
+import {
+  AvisoFaltaCompletar,
+  Campo,
+  CampoDinero,
+  Confirmar,
+  EncabezadoVista,
+  Etiqueta,
+  Sheet,
+  Vacio,
+  mostrarPrimerError,
+} from './ui';
 import { CaretRight, Minus, Plus, ShoppingCart, Trash } from '@phosphor-icons/react';
 
 const UNIDADES: UnidadMedida[] = ['g', 'kg', 'ml', 'l', 'u', 'cm'];
@@ -45,7 +57,7 @@ export function lineaDesdeInsumo(insumo: Insumo, paquetes = 1): LineaCompraDraft
   };
 }
 
-function lineaNueva(): LineaCompraDraft {
+export function lineaNueva(): LineaCompraDraft {
   return {
     tempId: crypto.randomUUID(),
     insumoId: null,
@@ -189,12 +201,12 @@ function LineaCompraEditor({
               <Minus size={16} weight="bold" />
             </button>
             <input
-              type="number"
+              type="text"
               inputMode="decimal"
               min={1}
               aria-label="Cantidad de paquetes"
               value={linea.paquetes}
-              onChange={(e) => onChange({ paquetes: e.target.value })}
+              onChange={(e) => onChange({ paquetes: normalizarDecimal(e.target.value) })}
               className="input num w-16 text-center font-bold"
             />
             <button
@@ -211,14 +223,14 @@ function LineaCompraEditor({
           <span className="mb-1 block text-sm font-semibold text-ink-soft">Cada uno trae</span>
           <div className="flex gap-2">
             <input
-              type="number"
+              type="text"
               inputMode="decimal"
               min={0}
               step="any"
               placeholder="500"
               aria-label="Cuánto trae cada paquete"
               value={linea.cantidadPaquete}
-              onChange={(e) => onChange({ cantidadPaquete: e.target.value })}
+              onChange={(e) => onChange({ cantidadPaquete: normalizarDecimal(e.target.value) })}
               className={`input num w-24 font-semibold ${errPaquete ? 'input-error' : ''}`}
             />
             {unidades.length > 1 ? (
@@ -329,6 +341,7 @@ export function CompraFormSheet({
   });
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
 
   const yaAgregados = new Set(lineas.map((l) => l.insumoId).filter(Boolean));
@@ -362,7 +375,11 @@ export function CompraFormSheet({
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
     setIntento(true);
-    if (hayErrores) return;
+    if (hayErrores) {
+      mostrarPrimerError();
+      return;
+    }
+    setErrorGuardar('');
     setGuardando(true);
     try {
       await onGuardar({
@@ -382,6 +399,8 @@ export function CompraFormSheet({
         })),
       });
       onClose();
+    } catch {
+      setErrorGuardar('No se pudo guardar. Revisa tu conexión e intenta de nuevo.');
     } finally {
       setGuardando(false);
     }
@@ -414,6 +433,11 @@ export function CompraFormSheet({
       onClose={onClose}
       pie={
         <div>
+          {intento && hayErrores ? (
+            <AvisoFaltaCompletar />
+          ) : errorGuardar ? (
+            <AvisoFaltaCompletar texto={errorGuardar} />
+          ) : null}
           {lineas.length > 0 && (
             <div className="num mb-3 flex items-baseline justify-between gap-3 text-sm">
               <span className="text-ink-soft">
@@ -501,6 +525,7 @@ export function CompraFormSheet({
           <span className="label mb-0">¿Qué compraste?</span>
           {lineas.length === 0 && (
             <div
+              data-error={intento ? 'true' : undefined}
               className={`rounded-2xl border border-dashed px-4 py-6 text-center text-sm ${
                 intento ? 'border-bad bg-bad-soft/40 text-bad' : 'border-line-strong text-ink-soft'
               }`}

@@ -30,6 +30,10 @@ import {
   eliminarVentaDB,
   guardarCompraDB,
   eliminarCompraDB,
+  reintentarCambiosPendientes,
+  quitarCompradosDeLista,
+  observarListaCompras,
+  hayCambiosPendientes,
 } from '@/lib/supabase';
 import {
   aplicarCompraAInsumo,
@@ -52,6 +56,7 @@ import ComprasView, {
   CompraParaGuardar,
   LineaCompraDraft,
   lineaDesdeInsumo,
+  lineaNueva,
 } from '@/components/ComprasView';
 import {
   House,
@@ -85,6 +90,7 @@ const NAVEGACION: Array<{
 export default function ChefcitaApp() {
   const [vista, setVista] = useState<Vista>('inicio');
   const [cargado, setCargado] = useState(false);
+  const [pendienteNube, setPendienteNube] = useState(false);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [recetas, setRecetas] = useState<Receta[]>([]);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
@@ -101,7 +107,7 @@ export default function ChefcitaApp() {
 
   // Formularios (solo uno abierto a la vez)
   const [formInsumo, setFormInsumo] = useState<{ insumo?: Insumo; tipo?: TipoInsumo } | null>(null);
-  const [formReceta, setFormReceta] = useState<{ receta?: Receta } | null>(null);
+  const [formReceta, setFormReceta] = useState<{ receta?: Receta; duplicando?: boolean } | null>(null);
   const [formPedido, setFormPedido] = useState<{ pedido?: Pedido; recetaId?: string } | null>(null);
   const [formVentasLote, setFormVentasLote] = useState<{
     fecha?: string;
@@ -111,6 +117,7 @@ export default function ChefcitaApp() {
   const [formCompra, setFormCompra] = useState<{
     compra?: Compra;
     lineas?: LineaCompraDraft[];
+    desdeLista?: boolean;
   } | null>(null);
 
   const [aviso, setAviso] = useState<string | null>(null);
@@ -129,7 +136,18 @@ export default function ChefcitaApp() {
   }, []);
 
   useEffect(() => {
+    reintentarCambiosPendientes();
+    const revisarPendientes = () => setPendienteNube(hayCambiosPendientes());
+    revisarPendientes();
+    window.addEventListener('online', reintentarCambiosPendientes);
+    const intervalo = window.setInterval(reintentarCambiosPendientes, 30000);
+    const indicador = window.setInterval(revisarPendientes, 2000);
+    return () => { window.removeEventListener('online', reintentarCambiosPendientes); window.clearInterval(intervalo); window.clearInterval(indicador); };
+  }, []);
+
+  useEffect(() => {
     let vigente = true;
+    let dejarDeObservar: (() => void) | undefined;
     (async () => {
       // 1. Lo guardado en este dispositivo aparece al instante
       await Promise.resolve();
@@ -140,6 +158,7 @@ export default function ChefcitaApp() {
       // 2. Luego se sincroniza con la nube sin bloquear la pantalla
       const data = await cargarDatosChefcita();
       if (!vigente) return;
+      dejarDeObservar = observarListaCompras();
       setInsumos(data.insumos);
       setRecetas(data.recetas);
       setPedidos(data.pedidos);
@@ -148,6 +167,7 @@ export default function ChefcitaApp() {
     })();
     return () => {
       vigente = false;
+      dejarDeObservar?.();
     };
   }, [refrescarDesdeCache]);
 
@@ -159,7 +179,7 @@ export default function ChefcitaApp() {
   const resumenes = useMemo(() => {
     const map = new Map<string, ResumenCostosReceta>();
     for (const r of recetas) {
-      map.set(r.id, calcularCostosReceta(r, insumosMap, 1));
+      map.set(r.id, calcularCostosReceta(r, insumosMap, 1, new Map(recetas.map((receta) => [receta.id, receta]))));
     }
     return map;
   }, [recetas, insumosMap]);
@@ -260,6 +280,10 @@ export default function ChefcitaApp() {
   };
 
   const eliminarReceta = async (id: string) => {
+    if (recetas.some((receta) => receta.id !== id && receta.items.some((item) => item.receta_id_componente === id))) {
+      avisar('Esta preparación se usa en otro producto. Quítala de ese producto antes de eliminarla.');
+      return;
+    }
     await eliminarRecetaDB(id);
     refrescarDesdeCache();
     setProductoAbiertoId(null);
@@ -325,11 +349,12 @@ export default function ChefcitaApp() {
 
   /* --------------------------------- Compras ------------------------------- */
 
-  const anotarCompraDesdeLista = (items: ItemCompra[]) => {
+  const anotarCompraDesdeLista = (items: ItemCompra[], nombresNuevos: string[]) => {
     setFormCompra({
-      lineas: items.map((it) =>
+      desdeLista: true,
+      lineas: [...items.map((it) =>
         lineaDesdeInsumo(it.insumo, paquetesParaFaltante(it.insumo, it.faltante))
-      ),
+      ), ...nombresNuevos.map((nombre) => ({ ...lineaNueva(), nombreNuevo: nombre }))],
     });
   };
 
@@ -394,6 +419,7 @@ export default function ChefcitaApp() {
       items,
       actualizo_precios: datos.actualizarPrecios,
     });
+    if (formCompra?.desdeLista) quitarCompradosDeLista(items.map((item) => item.nombre));
     refrescarDesdeCache();
     avisar(
       datos.id
@@ -488,6 +514,7 @@ export default function ChefcitaApp() {
           </button>
         </div>
       </header>
+      {pendienteNube && <div role="status" className="bg-amber-50 px-4 py-2 text-center text-sm text-amber-900">Hay cambios guardados en este dispositivo pendientes de sincronizar.</div>}
 
       <main className="mx-auto max-w-6xl px-4 pt-6 sm:px-6 sm:pt-9">
         {!cargado ? (
@@ -567,9 +594,12 @@ export default function ChefcitaApp() {
                   key={productoAbierto.id}
                   receta={productoAbierto}
                   insumosMap={insumosMap}
+                  recetas={recetas}
                   onVolver={() => setProductoAbiertoId(null)}
+                  onAbrirReceta={abrirProducto}
                   onActualizarPrecios={actualizarPrecio}
                   onEditarReceta={(receta) => setFormReceta({ receta })}
+                  onDuplicarReceta={(receta) => setFormReceta({ receta, duplicando: true })}
                   onEliminarReceta={eliminarReceta}
                   onNuevoPedido={(receta) => nuevoPedido(receta.id)}
                   onRegistrarVenta={(receta) => setFormVentasLote({ recetaId: receta.id })}
@@ -853,7 +883,9 @@ export default function ChefcitaApp() {
       {formReceta && (
         <RecipeFormModal
           recetaInicial={formReceta.receta}
+          duplicando={formReceta.duplicando}
           insumos={insumos}
+          recetas={recetas}
           onClose={() => setFormReceta(null)}
           onCrearInsumoRapido={guardarInsumo}
           onSave={guardarReceta}
@@ -878,6 +910,12 @@ export default function ChefcitaApp() {
           recetaInicialId={formVentasLote.recetaId}
           recetas={recetas}
           insumosMap={insumosMap}
+          onGuardarPrecio={async (receta, precio, modo) => {
+            const porPack = Math.max(1, receta.unidades_por_pack);
+            const precioPack = modo === 'pack' ? precio : (receta.precio_venta_pack || precio * porPack);
+            const precioUnidad = modo === 'unidad' ? precio : (receta.precio_venta_unidad || Math.round(precio / porPack));
+            await actualizarPrecio(receta.id, { precio_venta_pack: precioPack, precio_venta_unidad: precioUnidad, precio_venta_lote: Math.round(precioPack * receta.rendimiento_cantidad / porPack) });
+          }}
           onClose={() => setFormVentasLote(null)}
           onGuardarLote={guardarVentasLote}
         />

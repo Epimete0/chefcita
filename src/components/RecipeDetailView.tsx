@@ -28,8 +28,10 @@ import {
 
 interface RecipeDetailViewProps {
   receta: Receta;
+  recetas: Receta[];
   insumosMap: Map<string, Insumo>;
   onVolver: () => void;
+  onAbrirReceta: (id: string) => void;
   onActualizarPrecios: (
     recetaId: string,
     precios: {
@@ -39,6 +41,7 @@ interface RecipeDetailViewProps {
     }
   ) => Promise<void>;
   onEditarReceta: (receta: Receta) => void;
+  onDuplicarReceta: (receta: Receta) => void;
   onEliminarReceta: (recetaId: string) => Promise<void>;
   onNuevoPedido: (receta: Receta) => void;
   onRegistrarVenta?: (receta: Receta) => void;
@@ -75,10 +78,13 @@ function formatearTiempo(seg: number) {
 
 export default function RecipeDetailView({
   receta,
+  recetas,
   insumosMap,
   onVolver,
+  onAbrirReceta,
   onActualizarPrecios,
   onEditarReceta,
+  onDuplicarReceta,
   onEliminarReceta,
   onNuevoPedido,
   onRegistrarVenta,
@@ -136,12 +142,12 @@ export default function RecipeDetailView({
   );
 
   const r = useMemo(
-    () => calcularCostosReceta(recetaSimulada, insumosMap, 1),
-    [recetaSimulada, insumosMap]
+    () => calcularCostosReceta(recetaSimulada, insumosMap, 1, new Map(recetas.map((r) => [r.id, r]))),
+    [recetaSimulada, insumosMap, recetas]
   );
   const rPreparar = useMemo(
-    () => calcularCostosReceta(receta, insumosMap, veces),
-    [receta, insumosMap, veces]
+    () => calcularCostosReceta(receta, insumosMap, veces, new Map(recetas.map((r) => [r.id, r]))),
+    [receta, insumosMap, veces, recetas]
   );
 
   const incompleto = r.costoIncompleto;
@@ -239,11 +245,12 @@ export default function RecipeDetailView({
               <PencilSimple size={18} />
               Editar
             </button>
-            <button type="button" className="btn btn-secondary flex-1 sm:flex-initial" onClick={() => onNuevoPedido(receta)}>
+            <button type="button" className="btn btn-secondary flex-1 sm:flex-initial" onClick={() => onDuplicarReceta(receta)}><Copy size={18} /> Duplicar</button>
+            {!receta.es_base && <button type="button" className="btn btn-secondary flex-1 sm:flex-initial" onClick={() => onNuevoPedido(receta)}>
               <Plus size={18} weight="bold" />
               Pedido
-            </button>
-            {onRegistrarVenta && (
+            </button>}
+            {onRegistrarVenta && !receta.es_base && (
               <button
                 type="button"
                 className="btn btn-primary w-full sm:w-auto"
@@ -465,17 +472,17 @@ export default function RecipeDetailView({
                       </div>
                       <ul className="mt-1.5 divide-y divide-line">
                         {g.lista.map((d) => {
-                          const sinPrecioItem =
-                            !d.insumo || (Number(d.insumo.precio_compra) || 0) <= 0;
+                          const componente = d.item.receta_id_componente ? recetas.find((r) => r.id === d.item.receta_id_componente) : undefined;
+                          const sinPrecioItem = d.item.receta_id_componente
+                            ? !componente || calcularCostosReceta(componente, insumosMap, 1, new Map(recetas.map((r) => [r.id, r]))).costoIncompleto
+                            : !d.insumo || (Number(d.insumo.precio_compra) || 0) <= 0;
                           return (
                             <li
                               key={d.item.id}
                               className="flex items-baseline justify-between gap-3 py-2"
                             >
                               <div className="min-w-0">
-                                <span className={d.insumo ? '' : 'text-bad'}>
-                                  {d.insumo?.nombre || 'Ingrediente eliminado'}
-                                </span>
+                                {componente ? <button type="button" className="font-semibold text-berry underline" onClick={() => onAbrirReceta(componente.id)}>{componente.nombre}</button> : <span className={d.insumo ? '' : 'text-bad'}>{d.insumo?.nombre || 'Ingrediente eliminado'}</span>}
                                 <span className="num ml-2 text-sm text-ink-soft">
                                   {formatearCantidad(d.cantidadEscalada, d.item.unidad)}
                                 </span>
@@ -633,7 +640,7 @@ export default function RecipeDetailView({
                             `\n${g.titulo}:`,
                             ...g.lista.map(
                               (d) =>
-                                `- ${d.insumo?.nombre || 'Ingrediente'}: ${formatearCantidad(
+                                `- ${d.insumo?.nombre || recetas.find((r) => r.id === d.item.receta_id_componente)?.nombre || 'Ingrediente'}: ${formatearCantidad(
                                   d.cantidadEscalada,
                                   d.item.unidad
                                 )}`
@@ -684,7 +691,7 @@ export default function RecipeDetailView({
                                   <Circle size={24} className="shrink-0 text-line-strong" />
                                 )}
                                 <span className={`flex-1 ${listo ? 'text-ink-soft line-through' : ''}`}>
-                                  {d.insumo?.nombre || 'Ingrediente eliminado'}
+                                  {d.insumo?.nombre || recetas.find((r) => r.id === d.item.receta_id_componente)?.nombre || 'Ingrediente eliminado'}
                                 </span>
                                 <span className={`num font-semibold ${listo ? 'text-ink-soft' : ''}`}>
                                   {formatearCantidad(d.cantidadEscalada, d.item.unidad)}

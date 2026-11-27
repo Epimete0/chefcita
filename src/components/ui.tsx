@@ -165,19 +165,33 @@ export function CampoDinero({
   autoFocus?: boolean;
   className?: string;
 }) {
+  // En Chile se escribe "1.500" con punto de miles. Un input type="number" lo
+  // leía como 1,5 y guardaba la venta por $2. Aquí aceptamos cualquier formato
+  // ("1.500", "1,500", "$ 1500") y nos quedamos solo con los dígitos (CLP no usa decimales).
+  // Un valor inicial que viene de un número guardado puede traer decimales ("3200.5"):
+  // se redondea en vez de pegar los dígitos.
+  const crudo = String(value ?? '').trim();
+  const digitos = /^\d+\.\d+$/.test(crudo)
+    ? String(Math.round(Number(crudo)))
+    : crudo.replace(/\D/g, '');
+  const mostrado = digitos ? Number(digitos).toLocaleString('es-CL') : '';
+  const placeholderMostrado =
+    placeholder && /^\d+$/.test(placeholder)
+      ? Number(placeholder).toLocaleString('es-CL')
+      : placeholder;
   return (
     <div className="relative">
       <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 font-semibold text-ink-soft">
         $
       </span>
       <input
-        type="number"
+        type="text"
         inputMode="numeric"
-        min={0}
+        autoComplete="off"
         autoFocus={autoFocus}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholderMostrado}
+        value={mostrado}
+        onChange={(e) => onChange(e.target.value.replace(/\D/g, '').replace(/^0+(?=\d)/, ''))}
         className={`input num pl-8 font-semibold ${className}`}
       />
     </div>
@@ -331,5 +345,34 @@ export function EncabezadoVista({
         </div>
       )}
     </header>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Llevar la vista al primer campo con error                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Cuando se aprieta "Guardar" y falta algo, el aviso rojo puede quedar fuera de
+ * la pantalla (sobre todo en el celular) y parece que el botón "no hace nada".
+ * Esto desplaza la hoja hasta el primer error y lo enfoca.
+ */
+export function mostrarPrimerError() {
+  window.setTimeout(() => {
+    const el = document.querySelector<HTMLElement>(
+      '[role="dialog"] .input-error, [role="dialog"] [data-error="true"]'
+    );
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (el.matches('input, select, textarea')) el.focus({ preventScroll: true });
+  }, 60);
+}
+
+/** Aviso corto para el pie de una hoja cuando no se pudo guardar */
+export function AvisoFaltaCompletar({ texto = 'Falta completar lo marcado en rojo.' }: { texto?: string }) {
+  return (
+    <p role="alert" className="mb-2.5 rounded-lg bg-bad-soft px-3 py-2 text-sm font-semibold text-bad">
+      {texto}
+    </p>
   );
 }

@@ -143,7 +143,7 @@ export default function ProductosView({
                     {rec.nombre}
                   </h2>
                   <p className="mt-0.5 text-sm text-ink-soft">
-                    Por {nombreVenta} · salen {rec.rendimiento_cantidad} {rec.rendimiento_unidad}
+                    {rec.es_base ? 'Preparación base' : `Por ${nombreVenta}`} · salen {rec.rendimiento_cantidad} {rec.rendimiento_unidad}
                   </p>
 
                   <dl className="num mt-4 grid w-full grid-cols-3 gap-2 rounded-xl bg-paper/80 p-3 text-xs">
@@ -191,7 +191,7 @@ export default function ProductosView({
                     Ver detalle
                     <CaretRight size={14} weight="bold" />
                   </button>
-                  {onRegistrarVenta && (
+                  {onRegistrarVenta && !rec.es_base && (
                     <button
                       type="button"
                       onClick={() => onRegistrarVenta(rec)}

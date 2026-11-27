@@ -4,8 +4,9 @@ import {
   getDocs,
   doc,
   setDoc,
-  updateDoc,
   deleteDoc,
+  onSnapshot,
+  runTransaction,
 } from 'firebase/firestore';
 import { firestoreDb, initFirebaseAnalytics } from './firebase';
 import {
@@ -20,9 +21,13 @@ import {
   UnidadMedida,
 } from './types';
 import { hoyISO } from './costing';
+import { confirmarPendiente, reconciliarPendientes, Pendientes } from './pendientes';
+import { aplicarCambiosLista, diferenciasLista, listaValida, CambioLista, EstadoLista } from './lista-compras';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+// Firestore es la fuente de datos de la aplicación. No alternar de base por
+// variables locales heredadas: ambas bases tienen modelos diferentes.
+const supabaseUrl = '';
+const supabaseAnonKey = '';
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
@@ -37,6 +42,159 @@ const LS_KEY_VENTAS = 'chefcita_real_ventas_v3';
 const LS_KEY_VENTAS_PEND = 'chefcita_ventas_pend_v1';
 const LS_KEY_COMPRAS = 'chefcita_real_compras_v1';
 const LS_KEY_COMPRAS_PEND = 'chefcita_compras_pend_v1';
+const LS_PENDIENTES = 'chefcita_pendientes_datos_v1';
+const LS_LISTA = 'chefcita_lista_compras_v1';
+const LS_CAMBIOS_LISTA = 'chefcita_lista_cambios_v1';
+const LS_SINC_INICIAL = 'chefcita_sincronizacion_inicial_v1';
+type ColeccionPendiente = 'insumos' | 'recetas' | 'pedidos' | 'ventas' | 'compras';
+const enCurso = new Set<string>();
+let generacionLocal = 0;
+let listaEnCurso = false;
+
+function leerCambiosLista(): CambioLista[] {
+  try {
+    const datos = JSON.parse(localStorage.getItem(LS_CAMBIOS_LISTA) || '[]');
+    return Array.isArray(datos) ? datos : [];
+  } catch { return []; }
+}
+function leerListaLocal() {
+  try { return listaValida(JSON.parse(localStorage.getItem(LS_LISTA) || '{}')); }
+  catch { return listaValida(null); }
+}
+function publicarLista(datos: unknown) {
+  const nueva = JSON.stringify(aplicarCambiosLista(listaValida(datos), leerCambiosLista()));
+  if (localStorage.getItem(LS_LISTA) === nueva) return;
+  localStorage.setItem(LS_LISTA, nueva);
+  window.dispatchEvent(new Event('chefcita-lista-actualizada'));
+}
+function encolarCambiosLista(cambios: CambioLista[]) {
+  if (!cambios.length) return;
+  localStorage.setItem(LS_CAMBIOS_LISTA, JSON.stringify([...leerCambiosLista(), ...cambios]));
+  generacionLocal++;
+}
+function sincronizarLista() {
+  if (listaEnCurso) return;
+  const cambios = leerCambiosLista();
+  if (!cambios.length) return;
+  listaEnCurso = true;
+  const referencia = doc(firestoreDb, 'pedidos', 'lista-compras');
+  runTransaction(firestoreDb, async (transaccion) => {
+    const instantanea = await transaccion.get(referencia);
+    const actual = listaValida(instantanea.exists() ? instantanea.data().estado_lista : null);
+    transaccion.set(referencia, {
+      registro_tipo: 'lista', cliente_nombre: 'Lista de compras',
+      estado_lista: aplicarCambiosLista(actual, cambios),
+    }, { merge: true });
+  }).then(() => {
+    const confirmados = new Set(cambios.map((cambio) => cambio.id));
+    localStorage.setItem(LS_CAMBIOS_LISTA, JSON.stringify(leerCambiosLista().filter((cambio) => !confirmados.has(cambio.id))));
+  }).catch(() => {}).finally(() => {
+    listaEnCurso = false;
+    // Solo lanzar otra operación si llegaron cambios nuevos durante esta.
+    const anteriores = new Set(cambios.map((cambio) => cambio.id));
+    if (leerCambiosLista().some((cambio) => !anteriores.has(cambio.id))) sincronizarLista();
+  });
+}
+function migrarListaPendienteAnterior() {
+  const pendientes = leerPendientesDatos();
+  if (!pendientes['pedidos/lista-compras']) return;
+  encolarCambiosLista(diferenciasLista(listaValida(null), leerListaLocal()));
+  delete pendientes['pedidos/lista-compras'];
+  escribirPendientesDatos(pendientes);
+}
+
+function leerPendientesDatos(): Pendientes {
+  try { return JSON.parse(localStorage.getItem(LS_PENDIENTES) || '{}') as Pendientes; }
+  catch { return {}; }
+}
+function escribirPendientesDatos(pendientes: Pendientes) {
+  localStorage.setItem(LS_PENDIENTES, JSON.stringify(pendientes));
+}
+function marcarPendiente(coleccion: ColeccionPendiente, id: string, operacion: 'upsert' | 'delete') {
+  generacionLocal++;
+  const clave = `${coleccion}/${id}`;
+  const pendientes = leerPendientesDatos();
+  pendientes[clave] = { operacion, version: crypto.randomUUID() };
+  escribirPendientesDatos(pendientes);
+  sincronizarPendiente(clave);
+}
+function sincronizarPendiente(clave: string) {
+  if (enCurso.has(clave)) return;
+  const cambio = leerPendientesDatos()[clave];
+  if (!cambio) return;
+  if (clave === 'pedidos/lista-compras') return;
+  const [coleccion, id] = clave.split('/') as [ColeccionPendiente, string];
+  const cache = leerCacheLocal();
+  const registro = id === 'lista-compras' && coleccion === 'pedidos'
+    ? { registro_tipo: 'lista', cliente_nombre: 'Lista de compras', estado_lista: JSON.parse(localStorage.getItem(LS_LISTA) || '{}') }
+    : coleccion === 'insumos' ? cache.insumos.find((x) => x.id === id)
+    : coleccion === 'recetas' ? cache.recetas.find((x) => x.id === id)
+    : coleccion === 'ventas' ? cache.ventas.find((x) => x.id === id)
+    : coleccion === 'compras' ? cache.compras.find((x) => x.id === id)
+    : cache.pedidos.find((x) => x.id === id);
+  if (cambio.operacion === 'upsert' && !registro) return;
+  const payload = coleccion === 'ventas' && registro ? ventaADoc(registro as Venta)
+    : coleccion === 'compras' && registro ? compraADoc(registro as Compra)
+    : coleccion === 'pedidos' && id !== 'lista-compras' && registro
+      ? { ...registro, registro_tipo: 'pedido' } : registro;
+  const coleccionNube = coleccion === 'ventas' || coleccion === 'compras' ? 'pedidos' : coleccion;
+  enCurso.add(clave);
+  const operacion = cambio.operacion === 'delete'
+    ? deleteDoc(doc(firestoreDb, coleccionNube, id))
+    : setDoc(doc(firestoreDb, coleccionNube, id), JSON.parse(JSON.stringify(payload)), { merge: true });
+  operacion.then(() => {
+    escribirPendientesDatos(confirmarPendiente(leerPendientesDatos(), clave, cambio.version));
+  }).catch(() => {}).finally(() => {
+    enCurso.delete(clave);
+    const actual = leerPendientesDatos()[clave];
+    if (actual && actual.version !== cambio.version) sincronizarPendiente(clave);
+  });
+}
+export function reintentarCambiosPendientes() {
+  if (typeof window === 'undefined') return;
+  migrarListaPendienteAnterior();
+  publicarLista(leerListaLocal());
+  sincronizarLista();
+  for (const [id, operacion] of Object.entries(leerPendientesVentas())) marcarPendiente('ventas', id, operacion);
+  for (const [id, operacion] of Object.entries(leerPendientesCompras())) marcarPendiente('compras', id, operacion);
+  guardarPendientesVentas({});
+  guardarPendientesCompras({});
+  for (const clave of Object.keys(leerPendientesDatos())) sincronizarPendiente(clave);
+}
+export function hayCambiosPendientes(): boolean {
+  if (typeof window === 'undefined') return false;
+  return leerCambiosLista().length > 0 || Object.keys(leerPendientesDatos()).length > 0 || Object.keys(leerPendientesVentas()).length > 0 || Object.keys(leerPendientesCompras()).length > 0;
+}
+export function guardarListaComprasLocal(estado: unknown) {
+  const siguiente = listaValida(estado);
+  encolarCambiosLista(diferenciasLista(leerListaLocal(), siguiente));
+  localStorage.setItem(LS_LISTA, JSON.stringify(siguiente));
+  sincronizarLista();
+}
+export function actualizarListaComprasLocal(fn: (estado: EstadoLista) => EstadoLista): EstadoLista {
+  const siguiente = fn(leerListaLocal());
+  guardarListaComprasLocal(siguiente);
+  return siguiente;
+}
+export function observarListaCompras(): () => void {
+  return onSnapshot(doc(firestoreDb, 'pedidos', 'lista-compras'), (snapshot) => {
+    if (snapshot.metadata.fromCache || !snapshot.exists()) return;
+    const datos = snapshot.data();
+    if (datos.registro_tipo !== 'lista') return;
+    publicarLista(datos.estado_lista);
+  }, () => {});
+}
+export function quitarCompradosDeLista(nombres: string[]) {
+  try {
+    const estado = JSON.parse(localStorage.getItem(LS_LISTA) || '{}');
+    const comprados = new Set(nombres.map((nombre) => nombre.trim().toLocaleLowerCase('es-CL')));
+    estado.manuales = (Array.isArray(estado.manuales) ? estado.manuales : []).filter(
+      (item: { nombre: string }) => !comprados.has(item.nombre.trim().toLocaleLowerCase('es-CL'))
+    );
+    guardarListaComprasLocal(estado);
+    window.dispatchEvent(new Event('chefcita-lista-actualizada'));
+  } catch { /* La compra ya está guardada; no borrar nada si la lista es inválida. */ }
+}
 
 // IDs de los datos de demostración antiguos para filtrarlos si quedaron en la nube
 const DEMO_IDS = new Set([
@@ -160,7 +318,7 @@ function guardarCacheLocal(data: {
     if (data.ventas) localStorage.setItem(LS_KEY_VENTAS, JSON.stringify(data.ventas));
     if (data.compras) localStorage.setItem(LS_KEY_COMPRAS, JSON.stringify(data.compras));
   } catch {
-    // Ignorar errores de cuota
+    throw new Error('No se pudo guardar en este dispositivo');
   }
 }
 
@@ -284,7 +442,7 @@ function docAVenta(raw: Record<string, unknown>, id: string): Venta {
 
 /** Un documento de la colección "pedidos" es un pedido real si no es venta ni compra */
 function esPedidoReal(tipo: unknown): boolean {
-  return tipo !== 'venta' && tipo !== 'compra';
+  return tipo !== 'venta' && tipo !== 'compra' && tipo !== 'lista';
 }
 
 function ordenarCompras(lista: Compra[]): Compra[] {
@@ -406,6 +564,8 @@ export async function cargarDatosChefcita(): Promise<{
   conectadoASupabase: boolean;
   motorActivo: 'Supabase' | 'Firebase' | 'Local';
 }> {
+  if (typeof window !== 'undefined') migrarListaPendienteAnterior();
+  const generacionAlInicio = generacionLocal;
   if (typeof window !== 'undefined') {
     initFirebaseAnalytics();
   }
@@ -548,6 +708,10 @@ export async function cargarDatosChefcita(): Promise<{
       ]),
       2000
     );
+    if (generacionLocal !== generacionAlInicio) throw new Error('Los datos cambiaron durante la carga');
+    if (insSnap.metadata?.fromCache || recSnap.metadata?.fromCache || pedSnap.metadata?.fromCache) {
+      throw new Error('La lectura todavía no está confirmada por la nube');
+    }
 
     const insumos: Insumo[] = insSnap.docs
       .filter((d) => !DEMO_IDS.has(d.id))
@@ -633,16 +797,27 @@ export async function cargarDatosChefcita(): Promise<{
       }
     }
 
-    const insumosFinal = insumos.length > 0 ? insumos : cache.insumos;
-    const recetasFinal = recetas.length > 0 ? recetas : cache.recetas;
-    const pedidosFinal = pedidos.length > 0 ? pedidos : cache.pedidos;
-    const ventasFinal = ordenarVentas(Array.from(mapaVentas.values()));
-    const comprasFinal = reconciliarCompras(
+    const pendientesDatos = leerPendientesDatos();
+    // En la primera actualización conservamos cachés antiguos si la nube está vacía.
+    // Después de una lectura correcta, una colección vacía sí significa vacía.
+    const primerInicio = !localStorage.getItem(LS_SINC_INICIAL);
+    const insumosFinal = reconciliarPendientes(primerInicio && !insumos.length ? cache.insumos : insumos, cache.insumos, pendientesDatos, 'insumos');
+    const recetasFinal = reconciliarPendientes(primerInicio && !recetas.length ? cache.recetas : recetas, cache.recetas, pendientesDatos, 'recetas');
+    const pedidosFinal = reconciliarPendientes(primerInicio && !pedidos.length ? cache.pedidos : pedidos, cache.pedidos, pendientesDatos, 'pedidos');
+    const listaNube = docsPedidos.find((d) => d.id === 'lista-compras' && d.data().registro_tipo === 'lista');
+    if (listaNube) {
+      publicarLista(listaNube.data().estado_lista);
+    } else if (localStorage.getItem(LS_LISTA) && !leerCambiosLista().length) {
+      encolarCambiosLista(diferenciasLista(listaValida(null), leerListaLocal()));
+      sincronizarLista();
+    }
+    const ventasFinal = ordenarVentas(reconciliarPendientes(Array.from(mapaVentas.values()), cache.ventas, pendientesDatos, 'ventas'));
+    const comprasFinal = reconciliarPendientes(reconciliarCompras(
       docsPedidos
         .filter((d) => d.data().registro_tipo === 'compra')
         .map((d) => docACompra(d.data() as Record<string, unknown>, d.id)),
       cache.compras
-    );
+    ), cache.compras, pendientesDatos, 'compras');
 
     guardarCacheLocal({
       insumos: insumosFinal,
@@ -651,7 +826,20 @@ export async function cargarDatosChefcita(): Promise<{
       ventas: ventasFinal,
       compras: comprasFinal,
     });
+    if (primerInicio) {
+      for (const [coleccion, nube, locales] of [
+        ['insumos', insumos, insumosFinal],
+        ['recetas', recetas, recetasFinal],
+        ['pedidos', pedidos, pedidosFinal],
+      ] as const) {
+        if (!nube.length) for (const item of locales) {
+          if (!pendientesDatos[`${coleccion}/${item.id}`]) marcarPendiente(coleccion, item.id, 'upsert');
+        }
+      }
+    }
+    localStorage.setItem(LS_SINC_INICIAL, '1');
 
+    reintentarCambiosPendientes();
     return {
       insumos: insumosFinal,
       recetas: recetasFinal,
@@ -662,6 +850,7 @@ export async function cargarDatosChefcita(): Promise<{
       motorActivo: 'Firebase',
     };
   } catch {
+    reintentarCambiosPendientes();
     const cache = leerCacheLocal();
     return {
       ...cache,
@@ -709,9 +898,7 @@ export async function guardarInsumoDB(
     Promise.resolve(op).catch(() => {});
   }
 
-  conTimeout(setDoc(doc(firestoreDb, 'insumos', id), payload, { merge: true }), 2000).catch(
-    () => {}
-  );
+  marcarPendiente('insumos', id, 'upsert');
 
   return payload;
 }
@@ -748,7 +935,7 @@ export async function actualizarPrecioInsumoDB(
     Promise.resolve(supabase.from('insumos').update(updateData).eq('id', id)).catch(() => {});
   }
 
-  conTimeout(updateDoc(doc(firestoreDb, 'insumos', id), updateData), 2000).catch(() => {});
+  marcarPendiente('insumos', id, 'upsert');
 }
 
 export async function eliminarInsumoDB(id: string): Promise<void> {
@@ -761,7 +948,7 @@ export async function eliminarInsumoDB(id: string): Promise<void> {
     Promise.resolve(supabase.from('insumos').delete().eq('id', id)).catch(() => {});
   }
 
-  conTimeout(deleteDoc(doc(firestoreDb, 'insumos', id)), 2000).catch(() => {});
+  marcarPendiente('insumos', id, 'delete');
 }
 
 export async function actualizarPreciosVentaRecetaDB(
@@ -792,13 +979,7 @@ export async function actualizarPreciosVentaRecetaDB(
     ).catch(() => {});
   }
 
-  conTimeout(
-    updateDoc(doc(firestoreDb, 'recetas', recetaId), {
-      ...precios,
-      updated_at: new Date().toISOString(),
-    }),
-    2000
-  ).catch(() => {});
+  marcarPendiente('recetas', recetaId, 'upsert');
 }
 
 export async function guardarRecetaCompletaDB(
@@ -812,6 +993,7 @@ export async function guardarRecetaCompletaDB(
     id: crypto.randomUUID(),
     receta_id: recetaId,
     insumo_id: it.insumo_id,
+    ...(it.receta_id_componente ? { receta_id_componente: it.receta_id_componente } : {}),
     seccion: it.seccion,
     cantidad: Number(it.cantidad) || 1,
     unidad: it.unidad,
@@ -852,6 +1034,7 @@ export async function guardarRecetaCompletaDB(
     color_tag: receta.color_tag || 'rose',
     favorita: Boolean(receta.favorita),
     costo_incompleto: Boolean(receta.costo_incompleto),
+    es_base: Boolean(receta.es_base),
     items: itemsConId,
     pasos: pasosConId,
     updated_at: new Date().toISOString(),
@@ -885,10 +1068,7 @@ export async function guardarRecetaCompletaDB(
     })().catch(() => {});
   }
 
-  conTimeout(
-    setDoc(doc(firestoreDb, 'recetas', recetaId), recetaCompleta, { merge: true }),
-    2000
-  ).catch(() => {});
+  marcarPendiente('recetas', recetaId, 'upsert');
 
   return recetaId;
 }
@@ -903,7 +1083,7 @@ export async function eliminarRecetaDB(id: string): Promise<void> {
     Promise.resolve(supabase.from('recetas').delete().eq('id', id)).catch(() => {});
   }
 
-  conTimeout(deleteDoc(doc(firestoreDb, 'recetas', id)), 2000).catch(() => {});
+  marcarPendiente('recetas', id, 'delete');
 }
 
 export async function guardarPedidoDB(
@@ -941,10 +1121,7 @@ export async function guardarPedidoDB(
     Promise.resolve(op).catch(() => {});
   }
 
-  conTimeout(
-    setDoc(doc(firestoreDb, 'pedidos', id), { ...payload, registro_tipo: 'pedido' }, { merge: true }),
-    2000
-  ).catch(() => {});
+  marcarPendiente('pedidos', id, 'upsert');
 
   return payload;
 }
@@ -976,30 +1153,11 @@ export async function guardarVentasLoteDB(
 
   const cache = leerCacheLocal();
   const porId = new Map<string, Venta>(cache.ventas.map((v) => [v.id, v]));
-  const pend = leerPendientesVentas();
   for (const v of guardadas) {
     porId.set(v.id, v);
-    pend[v.id] = 'upsert';
   }
   guardarCacheLocal({ ventas: ordenarVentas(Array.from(porId.values())) });
-  guardarPendientesVentas(pend);
-
-  await Promise.all(
-    guardadas.map(async (v) => {
-      const docData = ventaADoc(v);
-      if (supabase) {
-        Promise.resolve(supabase.from('pedidos').upsert(docData)).catch(() => {});
-      }
-      try {
-        await conTimeout(setDoc(doc(firestoreDb, 'pedidos', v.id), docData, { merge: true }), 2800);
-        const actual = leerPendientesVentas();
-        delete actual[v.id];
-        guardarPendientesVentas(actual);
-      } catch {
-        // Queda marcado como pendiente en cache local para reintentar luego
-      }
-    })
-  );
+  for (const v of guardadas) marcarPendiente('ventas', v.id, 'upsert');
 
   return guardadas;
 }
@@ -1016,22 +1174,7 @@ export async function eliminarVentaDB(id: string): Promise<void> {
   guardarCacheLocal({
     ventas: cache.ventas.filter((v) => v.id !== id),
   });
-  const pend = leerPendientesVentas();
-  pend[id] = 'delete';
-  guardarPendientesVentas(pend);
-
-  if (supabase) {
-    Promise.resolve(supabase.from('pedidos').delete().eq('id', id)).catch(() => {});
-  }
-
-  try {
-    await conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', id)), 2800);
-    const actual = leerPendientesVentas();
-    delete actual[id];
-    guardarPendientesVentas(actual);
-  } catch {
-    // Queda pendiente de borrado para el próximo sync
-  }
+  marcarPendiente('ventas', id, 'delete');
 }
 
 export async function cambiarEstadoPedidoDB(
@@ -1047,7 +1190,7 @@ export async function cambiarEstadoPedidoDB(
     Promise.resolve(supabase.from('pedidos').update({ estado }).eq('id', id)).catch(() => {});
   }
 
-  conTimeout(updateDoc(doc(firestoreDb, 'pedidos', id), { estado }), 2000).catch(() => {});
+  marcarPendiente('pedidos', id, 'upsert');
 }
 
 export async function eliminarPedidoDB(id: string): Promise<void> {
@@ -1060,7 +1203,7 @@ export async function eliminarPedidoDB(id: string): Promise<void> {
     Promise.resolve(supabase.from('pedidos').delete().eq('id', id)).catch(() => {});
   }
 
-  conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', id)), 2000).catch(() => {});
+  marcarPendiente('pedidos', id, 'delete');
 }
 
 // ============================================================================
@@ -1095,37 +1238,12 @@ export async function guardarCompraDB(
   const porId = new Map<string, Compra>(cache.compras.map((c) => [c.id, c]));
   porId.set(guardada.id, guardada);
   guardarCacheLocal({ compras: ordenarCompras(Array.from(porId.values())) });
-  const pend = leerPendientesCompras();
-  pend[guardada.id] = 'upsert';
-  guardarPendientesCompras(pend);
-
-  const docData = compraADoc(guardada);
-  if (supabase) {
-    Promise.resolve(supabase.from('pedidos').upsert(docData)).catch(() => {});
-  }
-  try {
-    await conTimeout(setDoc(doc(firestoreDb, 'pedidos', guardada.id), docData, { merge: true }), 2800);
-    quitarPendienteCompra(guardada.id);
-  } catch {
-    // Queda pendiente en este dispositivo y se reintenta al volver a abrir la app
-  }
+  marcarPendiente('compras', guardada.id, 'upsert');
   return guardada;
 }
 
 export async function eliminarCompraDB(id: string): Promise<void> {
   const cache = leerCacheLocal();
   guardarCacheLocal({ compras: cache.compras.filter((c) => c.id !== id) });
-  const pend = leerPendientesCompras();
-  pend[id] = 'delete';
-  guardarPendientesCompras(pend);
-
-  if (supabase) {
-    Promise.resolve(supabase.from('pedidos').delete().eq('id', id)).catch(() => {});
-  }
-  try {
-    await conTimeout(deleteDoc(doc(firestoreDb, 'pedidos', id)), 2800);
-    quitarPendienteCompra(id);
-  } catch {
-    // Queda pendiente de borrado para el próximo inicio
-  }
+  marcarPendiente('compras', id, 'delete');
 }

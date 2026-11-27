@@ -26,6 +26,7 @@ export interface RecetaItem {
   id: string;
   receta_id: string;
   insumo_id: string;
+  receta_id_componente?: string;
   seccion: SeccionRecetaItem;
   cantidad: number;
   unidad: UnidadMedida;
@@ -67,6 +68,7 @@ export interface Receta {
   color_tag: string;
   favorita: boolean;
   costo_incompleto?: boolean;
+  es_base?: boolean;
   items: RecetaItem[];
   pasos: RecetaPaso[];
   created_at?: string;

@@ -1,6 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import { normalizarDecimal } from '@/lib/decimal';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { actualizarListaComprasLocal } from '@/lib/supabase';
 import { EstadoPedido, Insumo, Pedido, Receta } from '@/lib/types';
 import {
   calcularCostosReceta,
@@ -22,6 +25,8 @@ import {
   Etiqueta,
   Confirmar,
   Tono,
+  AvisoFaltaCompletar,
+  mostrarPrimerError,
 } from './ui';
 import {
   Plus,
@@ -234,7 +239,7 @@ export function PedidoFormSheet({
   onEliminar?: (id: string) => Promise<void>;
 }) {
   const recetaDePartida =
-    recetas.find((r) => r.id === (pedidoInicial?.receta_id || recetaInicialId)) || recetas[0];
+    recetas.find((r) => r.id === (pedidoInicial?.receta_id || recetaInicialId)) || recetas.find((r) => !r.es_base);
 
   const [cliente, setCliente] = useState(pedidoInicial?.cliente_nombre || '');
   const [recetaId, setRecetaId] = useState(recetaDePartida?.id || '');
@@ -259,6 +264,7 @@ export function PedidoFormSheet({
   const [notas, setNotas] = useState(pedidoInicial?.notas || '');
   const [intento, setIntento] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [errorGuardar, setErrorGuardar] = useState('');
   const [confirmarBorrado, setConfirmarBorrado] = useState(false);
 
   const receta = recetas.find((r) => r.id === recetaId) || recetaDePartida;
@@ -266,8 +272,8 @@ export function PedidoFormSheet({
   const factor = receta && unidadesNum > 0 ? unidadesNum / (receta.rendimiento_cantidad || 1) : 1;
 
   const resumen = useMemo(
-    () => (receta ? calcularCostosReceta(receta, insumosMap, factor) : null),
-    [receta, insumosMap, factor]
+    () => (receta ? calcularCostosReceta(receta, insumosMap, factor, new Map(recetas.map((r) => [r.id, r]))) : null),
+    [receta, insumosMap, factor, recetas]
   );
 
   const precioSugerido = Math.round(resumen?.precioVentaLote || 0);
@@ -288,10 +294,16 @@ export function PedidoFormSheet({
     unidades: unidadesNum <= 0 ? 'Indica cuántas unidades.' : '',
   };
 
+  const hayErrores = !receta || Boolean(errores.cliente || errores.unidades);
+
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
     setIntento(true);
-    if (!receta || errores.cliente || errores.unidades) return;
+    if (hayErrores) {
+      mostrarPrimerError();
+      return;
+    }
+    setErrorGuardar('');
     setGuardando(true);
     try {
       await onGuardar({
@@ -310,6 +322,8 @@ export function PedidoFormSheet({
         notas,
       });
       onClose();
+    } catch {
+      setErrorGuardar('No se pudo guardar. Revisa tu conexión e intenta de nuevo.');
     } finally {
       setGuardando(false);
     }
@@ -334,6 +348,11 @@ export function PedidoFormSheet({
       onClose={onClose}
       pie={
         <div>
+          {intento && hayErrores ? (
+            <AvisoFaltaCompletar />
+          ) : errorGuardar ? (
+            <AvisoFaltaCompletar texto={errorGuardar} />
+          ) : null}
           {resumen &&
             unidadesNum > 0 &&
             (resumen.costoIncompleto ? (
@@ -396,7 +415,7 @@ export function PedidoFormSheet({
             }}
             className="input"
           >
-            {recetas.map((r) => (
+            {recetas.filter((r) => !r.es_base || r.id === pedidoInicial?.receta_id).map((r) => (
               <option key={r.id} value={r.id}>
                 {r.nombre}
               </option>
@@ -415,12 +434,12 @@ export function PedidoFormSheet({
         >
           <div className="flex flex-wrap items-center gap-2">
             <input
-              type="number"
-              inputMode="numeric"
+              type="text"
+              inputMode="decimal"
               min={1}
               value={unidades}
               onChange={(e) => {
-                setUnidades(e.target.value);
+                setUnidades(normalizarDecimal(e.target.value));
                 if (!pedidoInicial) setPrecio('');
               }}
               className={`input num w-24 font-semibold ${intento && errores.unidades ? 'input-error' : ''}`}
@@ -522,22 +541,101 @@ export function PedidoFormSheet({
 /* Lista de compras                                                            */
 /* -------------------------------------------------------------------------- */
 
+/* Lista de compras: lo que piden los pedidos + lo que ella anota a mano.
+   Las marcas y los ítems manuales se guardan en este dispositivo (localStorage). */
+
+interface ItemManual {
+  id: string;
+  nombre: string;
+  cantidad: string;
+  hecho: boolean;
+}
+
+interface EstadoListaGuardada {
+  manuales: ItemManual[];
+  marcados: Record<string, boolean>;
+}
+
+const LS_LISTA_COMPRAS = 'chefcita_lista_compras_v1';
+
+function leerListaGuardada(): EstadoListaGuardada {
+  if (typeof window === 'undefined') return { manuales: [], marcados: {} };
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(LS_LISTA_COMPRAS) || '{}');
+    return {
+      manuales: Array.isArray(raw.manuales) ? raw.manuales : [],
+      marcados: raw.marcados && typeof raw.marcados === 'object' ? raw.marcados : {},
+    };
+  } catch {
+    return { manuales: [], marcados: {} };
+  }
+}
+
 function ListaCompras({
   lista,
   pedidosPorPreparar,
+  insumosMap,
   onAnotarCompra,
 }: {
   lista: ItemCompra[];
   pedidosPorPreparar: number;
-  onAnotarCompra?: (items: ItemCompra[]) => void;
+  insumosMap: Map<string, Insumo>;
+  onAnotarCompra?: (items: ItemCompra[], nombresNuevos: string[]) => void;
 }) {
   const [copiada, setCopiada] = useState(false);
-  const [enCarrito, setEnCarrito] = useState<Record<string, boolean>>({});
+  const [estado, setEstadoInterno] = useState<EstadoListaGuardada>(leerListaGuardada);
+  const [nuevoNombre, setNuevoNombre] = useState('');
+  const [nuevaCantidad, setNuevaCantidad] = useState('');
+
+  useEffect(() => {
+    const actualizar = () => setEstadoInterno(leerListaGuardada());
+    window.addEventListener('chefcita-lista-actualizada', actualizar);
+    return () => window.removeEventListener('chefcita-lista-actualizada', actualizar);
+  }, []);
+
+  const setEstado = (fn: (prev: EstadoListaGuardada) => EstadoListaGuardada) => {
+    const sig = actualizarListaComprasLocal(fn);
+    setEstadoInterno(sig);
+  };
+
+  const { manuales, marcados } = estado;
   const faltantes = lista.filter((i) => i.faltante > 0);
-  const marcadosCount = faltantes.filter((i) => enCarrito[i.insumo.id]).length;
+  const insumosPorNombre = useMemo(
+    () => new Map(Array.from(insumosMap.values()).map((i) => [i.nombre.trim().toLowerCase(), i])),
+    [insumosMap]
+  );
+  const marcadosAuto = faltantes.filter((i) => marcados[i.insumo.id]);
+  const marcadosManual = manuales.filter((m) => m.hecho);
+  const totalMarcados = marcadosAuto.length + marcadosManual.length;
+  const totalPorComprar = faltantes.length + manuales.length;
+
+  const agregar = (e: React.FormEvent) => {
+    e.preventDefault();
+    const nombre = nuevoNombre.trim();
+    if (!nombre) return;
+    setEstado((prev) => ({
+      ...prev,
+      manuales: [
+        ...prev.manuales,
+        { id: crypto.randomUUID(), nombre, cantidad: nuevaCantidad.trim(), hecho: false },
+      ],
+    }));
+    setNuevoNombre('');
+    setNuevaCantidad('');
+  };
+
+  const quitarComprados = () =>
+    setEstado((prev) => ({
+      manuales: prev.manuales.filter((m) => !m.hecho),
+      marcados: {},
+    }));
 
   const copiar = async () => {
-    const texto = ['Lista de compras', ...faltantes.map((i) => `- ${i.insumo.nombre}: ${formatearCantidad(i.faltante, i.unidadBase)}`)].join('\n');
+    const texto = [
+      'Lista de compras',
+      ...faltantes.map((i) => `- ${i.insumo.nombre}: ${formatearCantidad(i.faltante, i.unidadBase)}`),
+      ...manuales.map((m) => `- ${m.nombre}${m.cantidad ? `: ${m.cantidad}` : ''}`),
+    ].join('\n');
     try {
       await navigator.clipboard.writeText(texto);
       setCopiada(true);
@@ -547,110 +645,212 @@ function ListaCompras({
     }
   };
 
-  if (lista.length === 0) {
-    return (
-      <Vacio
-        icono={<ShoppingBag size={28} weight="duotone" />}
-        titulo="Nada que comprar por ahora"
-        texto="Cuando tengas pedidos por preparar, aquí aparece cuánto necesitas de cada ingrediente, ya sumado."
-      />
-    );
-  }
+  // Para "Anotar compra": lo marcado (o todo), convertido a ingredientes conocidos.
+  // Lo escrito a mano que no coincide con un ingrediente se agrega luego en el formulario.
+  const itemsParaAnotar = (): ItemCompra[] => {
+    const usarSoloMarcados = totalMarcados > 0;
+    const auto = usarSoloMarcados ? marcadosAuto : faltantes;
+    const yaIncluidos = new Set(auto.map((i) => i.insumo.id));
+    const desdeManual: ItemCompra[] = [];
+    for (const m of usarSoloMarcados ? marcadosManual : manuales) {
+      const ins = insumosPorNombre.get(m.nombre.trim().toLowerCase());
+      if (!ins || yaIncluidos.has(ins.id)) continue;
+      yaIncluidos.add(ins.id);
+      desdeManual.push({ insumo: ins, unidadBase: 'u', necesario: 0, enCasa: 0, faltante: 0 });
+    }
+    return [...auto, ...desdeManual];
+  };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[0.9375rem] text-ink-soft">
-          Para {pedidosPorPreparar === 1 ? '1 pedido' : `${pedidosPorPreparar} pedidos`} por preparar ·
-          toca cada ítem al comprarlo.
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {marcadosCount > 0 && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setEnCarrito({})}
-            >
-              Limpiar ({marcadosCount})
-            </button>
-          )}
-          {faltantes.length > 0 && (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={copiar}>
-              {copiada ? <Check size={16} weight="bold" /> : <Copy size={16} />}
-              {copiada ? 'Copiada' : 'Copiar lista'}
-            </button>
-          )}
-        </div>
-      </div>
-      <ul className="card divide-y divide-line overflow-hidden">
-        {lista.map((it) => {
-          const necesitaComprar = it.faltante > 0;
-          const marcado = necesitaComprar && Boolean(enCarrito[it.insumo.id]);
-          return (
-            <li key={it.insumo.id}>
-              {necesitaComprar ? (
-                <button
-                  type="button"
-                  aria-pressed={marcado}
-                  onClick={() =>
-                    setEnCarrito((prev) => ({ ...prev, [it.insumo.id]: !prev[it.insumo.id] }))
-                  }
-                  className="flex min-h-[60px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-paper/75 sm:px-5"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    {marcado ? (
-                      <CheckCircle size={22} weight="fill" className="shrink-0 text-ok" />
-                    ) : (
-                      <Circle size={22} className="shrink-0 text-line-strong" />
-                    )}
-                    <div className="min-w-0">
-                      <div className={`truncate font-semibold ${marcado ? 'text-ink-soft line-through' : ''}`}>
-                        {it.insumo.nombre}
-                      </div>
-                      <div className="num text-sm text-ink-soft">
-                        Necesitas {formatearCantidad(it.necesario, it.unidadBase)}
-                        {it.enCasa > 0 && ` · tienes ${formatearCantidad(it.enCasa, it.unidadBase)}`}
-                      </div>
-                    </div>
-                  </div>
-                  <Etiqueta tono={marcado ? 'neutro' : 'berry'}>
-                    {marcado ? 'Listo' : `Comprar ${formatearCantidad(it.faltante, it.unidadBase)}`}
-                  </Etiqueta>
-                </button>
-              ) : (
-                <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
-                  <div className="min-w-0">
-                    <div className="truncate font-semibold">{it.insumo.nombre}</div>
-                    <div className="num text-sm text-ink-soft">
-                      Necesitas {formatearCantidad(it.necesario, it.unidadBase)} · tienes{' '}
-                      {formatearCantidad(it.enCasa, it.unidadBase)}
-                    </div>
-                  </div>
-                  <Etiqueta tono="ok">Te alcanza</Etiqueta>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {onAnotarCompra && faltantes.length > 0 && (
-        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
-          <p className="text-sm text-ink-soft sm:mr-auto">
-            ¿Ya fuiste a comprar? Anótalo y se suma a lo que tienes en casa.
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() =>
-              onAnotarCompra(
-                marcadosCount > 0 ? faltantes.filter((i) => enCarrito[i.insumo.id]) : faltantes
-              )
-            }
-          >
+      {/* Agregar a mano */}
+      <form onSubmit={agregar} className="card p-4 sm:p-5">
+        <span className="label">Agregar algo que te falta comprar</span>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            list="lista-compras-insumos"
+            placeholder="Ej: Caja plástica, eritritol…"
+            aria-label="Qué necesitas comprar"
+            value={nuevoNombre}
+            onChange={(e) => setNuevoNombre(e.target.value)}
+            className="input flex-1"
+          />
+          <datalist id="lista-compras-insumos">
+            {Array.from(insumosMap.values()).map((i) => (
+              <option key={i.id} value={i.nombre} />
+            ))}
+          </datalist>
+          <input
+            type="text"
+            placeholder="Cuánto (opcional)"
+            aria-label="Cuánto necesitas"
+            value={nuevaCantidad}
+            onChange={(e) => setNuevaCantidad(e.target.value)}
+            className="input sm:w-44"
+          />
+          <button type="submit" className="btn btn-primary" disabled={!nuevoNombre.trim()}>
             <Plus size={18} weight="bold" />
-            {marcadosCount > 0 ? `Anotar compra (${marcadosCount})` : 'Anotar lo que compré'}
+            Agregar
           </button>
         </div>
+      </form>
+
+      {lista.length === 0 && manuales.length === 0 ? (
+        <Vacio
+          icono={<ShoppingBag size={28} weight="duotone" />}
+          titulo="Tu lista está vacía"
+          texto="Agrega arriba lo que te falte. Cuando tengas pedidos por preparar, aquí también aparece solo lo que necesitas para hacerlos."
+        />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[0.9375rem] text-ink-soft">
+              {totalPorComprar === 0
+                ? 'Tienes todo lo necesario para tus pedidos.'
+                : 'Toca cada cosa cuando la tengas en el carro.'}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {totalMarcados > 0 && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={quitarComprados}>
+                  <Check size={16} weight="bold" />
+                  Quitar lo comprado ({totalMarcados})
+                </button>
+              )}
+              {totalPorComprar > 0 && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={copiar}>
+                  {copiada ? <Check size={16} weight="bold" /> : <Copy size={16} />}
+                  {copiada ? 'Copiada' : 'Copiar lista'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {manuales.length > 0 && (
+            <section>
+              <h3 className="label">Anotado por ti</h3>
+              <ul className="card divide-y divide-line overflow-hidden">
+                {manuales.map((m) => (
+                  <li key={m.id} className="flex items-center">
+                    <button
+                      type="button"
+                      aria-pressed={m.hecho}
+                      onClick={() =>
+                        setEstado((prev) => ({
+                          ...prev,
+                          manuales: prev.manuales.map((x) => (x.id === m.id ? { ...x, hecho: !x.hecho } : x)),
+                        }))
+                      }
+                      className="flex min-h-[56px] min-w-0 flex-1 cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-paper/75 sm:px-5"
+                    >
+                      {m.hecho ? (
+                        <CheckCircle size={22} weight="fill" className="shrink-0 text-ok" />
+                      ) : (
+                        <Circle size={22} className="shrink-0 text-line-strong" />
+                      )}
+                      <div className="min-w-0">
+                        <div className={`truncate font-semibold ${m.hecho ? 'text-ink-soft line-through' : ''}`}>
+                          {m.nombre}
+                        </div>
+                        {m.cantidad && <div className="text-sm text-ink-soft">{m.cantidad}</div>}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Quitar ${m.nombre} de la lista`}
+                      onClick={() =>
+                        setEstado((prev) => ({ ...prev, manuales: prev.manuales.filter((x) => x.id !== m.id) }))
+                      }
+                      className="mr-2 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-soft hover:bg-bad-soft hover:text-bad"
+                    >
+                      <Trash size={18} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {lista.length > 0 && (
+            <section>
+              <h3 className="label">
+                Para tus pedidos ({pedidosPorPreparar === 1 ? '1 pedido' : `${pedidosPorPreparar} pedidos`})
+              </h3>
+              <ul className="card divide-y divide-line overflow-hidden">
+                {lista.map((it) => {
+                  const necesitaComprar = it.faltante > 0;
+                  const marcado = necesitaComprar && Boolean(marcados[it.insumo.id]);
+                  return (
+                    <li key={it.insumo.id}>
+                      {necesitaComprar ? (
+                        <button
+                          type="button"
+                          aria-pressed={marcado}
+                          onClick={() =>
+                            setEstado((prev) => ({
+                              ...prev,
+                              marcados: { ...prev.marcados, [it.insumo.id]: !prev.marcados[it.insumo.id] },
+                            }))
+                          }
+                          className="flex min-h-[60px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-paper/75 sm:px-5"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            {marcado ? (
+                              <CheckCircle size={22} weight="fill" className="shrink-0 text-ok" />
+                            ) : (
+                              <Circle size={22} className="shrink-0 text-line-strong" />
+                            )}
+                            <div className="min-w-0">
+                              <div className={`truncate font-semibold ${marcado ? 'text-ink-soft line-through' : ''}`}>
+                                {it.insumo.nombre}
+                              </div>
+                              <div className="num text-sm text-ink-soft">
+                                Necesitas {formatearCantidad(it.necesario, it.unidadBase)}
+                                {it.enCasa > 0 && ` · tienes ${formatearCantidad(it.enCasa, it.unidadBase)}`}
+                              </div>
+                            </div>
+                          </div>
+                          <Etiqueta tono={marcado ? 'neutro' : 'berry'}>
+                            {marcado ? 'En el carro' : `Comprar ${formatearCantidad(it.faltante, it.unidadBase)}`}
+                          </Etiqueta>
+                        </button>
+                      ) : (
+                        <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold">{it.insumo.nombre}</div>
+                            <div className="num text-sm text-ink-soft">
+                              Necesitas {formatearCantidad(it.necesario, it.unidadBase)} · tienes{' '}
+                              {formatearCantidad(it.enCasa, it.unidadBase)}
+                            </div>
+                          </div>
+                          <Etiqueta tono="ok">Te alcanza</Etiqueta>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              {faltantes.length > 0 && (
+                <p className="mt-2 text-sm text-ink-soft">
+                  Estos salen solos de tus pedidos. Desaparecen cuando anotas la compra, porque se suma a lo
+                  que tienes en casa.
+                </p>
+              )}
+            </section>
+          )}
+
+          {onAnotarCompra && totalPorComprar > 0 && (
+            <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
+              <p className="text-sm text-ink-soft sm:mr-auto">
+                ¿Ya fuiste a comprar? Anota cuánto pagaste y se suma a lo que tienes en casa.
+              </p>
+              <button type="button" className="btn btn-primary" onClick={() => onAnotarCompra(itemsParaAnotar(), (totalMarcados > 0 ? marcadosManual : manuales).filter((m) => !insumosPorNombre.has(m.nombre.trim().toLowerCase())).map((m) => m.nombre))}>
+                <Plus size={18} weight="bold" />
+                {totalMarcados > 0 ? `Anotar compra (${totalMarcados})` : 'Anotar lo que compré'}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -679,7 +879,7 @@ export default function PedidosView({
   onEditar: (pedido: Pedido) => void;
   onCambiarEstado: (pedido: Pedido, estado: EstadoPedido) => void;
   onCrearProducto: () => void;
-  onAnotarCompra?: (items: ItemCompra[]) => void;
+  onAnotarCompra?: (items: ItemCompra[], nombresNuevos: string[]) => void;
 }) {
   const [pestana, setPestana] = useState(pestanaInicial);
   const [busqueda, setBusqueda] = useState('');
@@ -745,7 +945,7 @@ export default function PedidosView({
         )}
       </EncabezadoVista>
 
-      {pedidos.length === 0 ? (
+      {pedidos.length === 0 && pestana !== 'compras' ? (
         sinProductos ? (
           <Vacio
             icono={<ClipboardText size={28} weight="duotone" />}
@@ -755,6 +955,10 @@ export default function PedidosView({
             <button type="button" className="btn btn-primary" onClick={onCrearProducto}>
               <Plus size={18} weight="bold" />
               Crear producto
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => setPestana('compras')}>
+              <ShoppingBag size={18} />
+              Ver lista de compras
             </button>
           </Vacio>
         ) : (
@@ -766,6 +970,10 @@ export default function PedidosView({
             <button type="button" className="btn btn-primary" onClick={onNuevo}>
               <Plus size={18} weight="bold" />
               Nuevo pedido
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => setPestana('compras')}>
+              <ShoppingBag size={18} />
+              Ver lista de compras
             </button>
           </Vacio>
         )
@@ -825,6 +1033,7 @@ export default function PedidosView({
             <ListaCompras
               lista={lista}
               pedidosPorPreparar={porPreparar}
+              insumosMap={insumosMap}
               onAnotarCompra={onAnotarCompra}
             />
           )}

@@ -1,5 +1,7 @@
 'use client';
 
+import { normalizarDecimal } from '@/lib/decimal';
+
 import React, { useMemo, useState } from 'react';
 import { Insumo, Receta, TipoInsumo, UnidadMedida } from '@/lib/types';
 import {
@@ -188,13 +190,13 @@ export function InsumoFormSheet({
         >
           <div className="flex gap-2">
             <input
-              type="number"
+              type="text"
               inputMode="decimal"
               min={0}
               step="any"
               placeholder={esEnvase ? '10' : '500'}
               value={cantidad}
-              onChange={(e) => setCantidad(e.target.value)}
+              onChange={(e) => setCantidad(normalizarDecimal(e.target.value))}
               className={`input num w-24 shrink-0 font-semibold sm:w-28 ${
                 intentoGuardar && errores.cantidad ? 'input-error' : ''
               }`}
@@ -246,13 +248,13 @@ export function InsumoFormSheet({
               ayuda="Así tu lista de compras te dice solo lo que falta."
             >
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
                 min={0}
                 step="any"
                 placeholder="0"
                 value={stock}
-                onChange={(e) => setStock(e.target.value)}
+                onChange={(e) => setStock(normalizarDecimal(e.target.value))}
                 className="input num"
               />
             </Campo>
